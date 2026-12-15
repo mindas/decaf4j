@@ -10,12 +10,13 @@ if [[ "$(locale charmap 2>/dev/null)" != "UTF-8" ]]; then
     export LC_ALL=C.UTF-8
 fi
 
-# Checks the "<sum>  <file>" line on stdin with SHA-$1. macOS has shasum but neither sha256sum nor sha1sum.
+# Checks the "<sum>  <file>" line on stdin with SHA-$1. shasum comes first: newer macOS also has BSD sha256sum and
+# sha1sum, which take neither --quiet nor a check list on stdin; minimal Linux images may have only GNU coreutils.
 check_sha() {
-    if command -v "sha$1sum" >/dev/null; then
-        "sha$1sum" -c --quiet
-    else
+    if command -v shasum >/dev/null; then
         shasum -a "$1" -c --quiet
+    else
+        "sha$1sum" -c --quiet
     fi
 }
 
