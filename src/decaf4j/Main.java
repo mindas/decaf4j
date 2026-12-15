@@ -50,6 +50,9 @@ public final class Main {
         if (System.getProperty("sun.java2d.opengl") == null) {
             System.setProperty("sun.java2d.opengl", "true");
         }
+        // The name macOS shows in the menu bar, the Dock and the app switcher, which is "java" otherwise. Must also be
+        // set before AWT starts; other systems ignore it.
+        System.setProperty("apple.awt.application.name", "decaf4j");
         if ((args.length > 0) && args[0].startsWith("--")) {
             SwingUtilities.invokeLater(() -> startTool(args));
             return;
@@ -58,6 +61,7 @@ public final class Main {
     }
 
     private static void start(String[] args) {
+        Startup.setAppIcon();
         var problems = Startup.applySettings();
         var frame = new IdeFrame();
         frame.setVisible(true);
@@ -97,6 +101,7 @@ public final class Main {
     }
 
     private static void startTool(String[] args) {
+        Startup.setAppIcon();
         for (var problem : Startup.applySettings()) {
             System.err.println("decaf4j: " + problem);
         }

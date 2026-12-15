@@ -22,4 +22,12 @@ done
 cd "$(dirname "$0")"
 source ./build.sh
 
-exec "$JDK/bin/java" "${JAVA_FLAGS[@]}" -Dsun.java2d.opengl=true ${JAVA_OPTS:-} -cp "$CLASSPATH" decaf4j.Main ${ARGS[@]+"${ARGS[@]}"}
+# On macOS, the name and icon the Dock and the app switcher show from the start, which are java's otherwise. (Main sets
+# them too, for the menu bar and for launches without this script; only macOS's java accepts -Xdock.)
+DOCK_FLAGS=()
+if [[ "$(uname -s)" == Darwin ]]; then
+    DOCK_FLAGS=(-Xdock:name=decaf4j "-Xdock:icon=$PWD/resources/decaf4j/icon-256.png")
+fi
+
+exec "$JDK/bin/java" "${JAVA_FLAGS[@]}" ${DOCK_FLAGS[@]+"${DOCK_FLAGS[@]}"} -Dsun.java2d.opengl=true ${JAVA_OPTS:-} \
+    -cp "$CLASSPATH" decaf4j.Main ${ARGS[@]+"${ARGS[@]}"}

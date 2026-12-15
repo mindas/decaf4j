@@ -1,6 +1,8 @@
 package decaf4j.views;
 
+import java.awt.GraphicsEnvironment;
 import java.awt.Image;
+import java.awt.Taskbar;
 import java.awt.image.BaseMultiResolutionImage;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
@@ -32,6 +34,26 @@ final class Logo {
             }
         }
         return icons;
+    }
+
+    /**
+     * Makes the largest icon the application's own, where the desktop shows one apart from the windows' icons (the
+     * Dock on macOS, which otherwise shows Java's icon). Does nothing where there is no such icon or no screen.
+     */
+    static void useAsAppIcon() {
+        if (GraphicsEnvironment.isHeadless() || !Taskbar.isTaskbarSupported()) {
+            return;
+        }
+        var taskbar = Taskbar.getTaskbar();
+        var icons = icons();
+        if (icons.isEmpty() || !taskbar.isSupported(Taskbar.Feature.ICON_IMAGE)) {
+            return;
+        }
+        try {
+            taskbar.setIconImage(icons.getLast());
+        } catch (UnsupportedOperationException | SecurityException _) {
+            // The window icons are still set, which is all some desktops show.
+        }
     }
 
     /**
