@@ -1,0 +1,44 @@
+decaf4j
+Copyright 2026 the decaf4j authors
+
+Licensed under the Apache License, Version 2.0; see the LICENSE file.
+
+
+Included in this distribution
+-----------------------------
+
+The outlines of the letters of "decaf4j" in Roboto Mono Bold (assets/logo/glyphs.json, and the
+logo images drawn from them):
+    Copyright 2015 The Roboto Mono Project Authors (https://github.com/googlefonts/robotomono)
+    Licensed under the Apache License, Version 2.0.
+
+
+Credit
+------
+
+decaf4j's default keys are those of IntelliJ IDEA's default keymaps, as given in the IntelliJ
+Platform's keymap files and its plugins' descriptors, its git and terminal plugins among them
+(https://github.com/JetBrains/intellij-community, Apache License 2.0).
+IntelliJ IDEA is a trademark of JetBrains s.r.o.; decaf4j is not affiliated with or endorsed by
+JetBrains.
+
+
+Libraries
+---------
+
+These are not part of the source distribution: build.sh downloads them from Maven Central into
+lib/ (deps.txt lists them). A distribution that includes them must include their licences, which
+each jar carries in its META-INF folder.
+
+    com.formdev:flatlaf                         Apache License 2.0
+    com.formdev:flatlaf-extras                  Apache License 2.0
+    com.formdev:flatlaf-fonts-roboto            Apache License 2.0
+    com.formdev:flatlaf-fonts-roboto-mono       Apache License 2.0
+    com.google.guava:guava                      Apache License 2.0
+    com.google.guava:failureaccess              Apache License 2.0
+    com.github.ben-manes.caffeine:caffeine      Apache License 2.0
+    com.github.weisj:jsvg                       MIT License
+        Copyright (c) 2021-2024 Jannis Weis
+
+decaf4j runs other programs (git, gh, mvn, gradle, sbt, the JDK's tools) and loads the JDBC drivers
+the user chooses; none of them is part of decaf4j.

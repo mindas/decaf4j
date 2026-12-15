@@ -1,0 +1,78 @@
+// decaf4j: reports the libraries of every project in the build, with their sources jars, for the IDE.
+// Run as an init script with -Ddecaf4j.output=<folder>; each project writes <folder>/<n>.tsv with one line per
+// library: configuration, group, name, version, jar, sources jar (empty when there are none). Problems are written as
+// lines starting with "!". Only APIs that exist from Gradle 4.0 to 9.x are used, and a project only resolves its own
+// configurations, as Gradle requires.
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+import org.gradle.jvm.JvmLibrary
+import org.gradle.language.base.artifact.SourcesArtifact
+import org.gradle.util.GradleVersion
+
+def outputFolder = new File(System.getProperty('decaf4j.output'))
+def configurationNames = ['compileClasspath', 'runtimeClasspath', 'testCompileClasspath', 'testRuntimeClasspath']
+def projectNumber = 0
+
+allprojects { project ->
+    def number = projectNumber++
+    def configurations = project.configurations
+    def dependencies = project.dependencies
+    def projectPath = project.path
+    def report = {
+        def lines = []
+        def found = [:]
+        configurationNames.each { name ->
+            def configuration = configurations.findByName(name)
+            if (configuration == null || !configuration.canBeResolved) {
+                return
+            }
+            def view = configuration.incoming.artifactView { lenient = true }
+            try {
+                view.artifacts.each { artifact ->
+                    def id = artifact.id.componentIdentifier
+                    if (id instanceof ModuleComponentIdentifier) {
+                        found[id] = found[id] ?: []
+                        found[id] << [name, artifact.file]
+                    }
+                }
+                view.artifacts.failures.each { failure ->
+                    lines << "!${projectPath} ${name}: ${failure.message}".replaceAll('[\t\r\n]+', ' ')
+                }
+            } catch (Exception e) {
+                lines << "!${projectPath} ${name}: ${e.message}".replaceAll('[\t\r\n]+', ' ')
+            }
+        }
+        def sources = [:]
+        if (!found.isEmpty()) {
+            try {
+                def result = dependencies.createArtifactResolutionQuery()
+                    .forComponents(found.keySet())
+                    .withArtifacts(JvmLibrary, SourcesArtifact)
+                    .execute()
+                result.resolvedComponents.each { component ->
+                    component.getArtifacts(SourcesArtifact).each { artifact ->
+                        if (artifact.hasProperty('file') && artifact.file != null) {
+                            sources[component.id] = artifact.file
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                lines << "!${projectPath} sources: ${e.message}".replaceAll('[\t\r\n]+', ' ')
+            }
+        }
+        found.each { id, uses ->
+            uses.each { use ->
+                def source = sources[id]
+                lines << [use[0], id.group, id.module, id.version, use[1].absolutePath, source == null ? '' : source.absolutePath].join('\t')
+            }
+        }
+        outputFolder.mkdirs()
+        new File(outputFolder, "${number}.tsv").withWriter('UTF-8') { writer ->
+            lines.each { writer.write(it + '\n') }
+        }
+    }
+    if (GradleVersion.current() >= GradleVersion.version('4.9')) {
+        project.tasks.register('decaf4jLibraries') { doLast { report() } }
+    } else {
+        project.task('decaf4jLibraries') { doLast { report() } }
+    }
+}

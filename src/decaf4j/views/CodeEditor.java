@@ -1,0 +1,2080 @@
+package decaf4j.views;
+
+import com.google.common.escape.Escaper;
+import com.google.common.html.HtmlEscapers;
+import decaf4j.models.Document;
+import decaf4j.models.Folds;
+import decaf4j.models.LineComments;
+import decaf4j.models.Pos;
+import decaf4j.syntax.Brackets;
+import decaf4j.syntax.Highlighter;
+import decaf4j.views.ColorScheme.Key;
+import java.awt.BasicStroke;
+import java.awt.Color;
+import java.awt.Cursor;
+import java.awt.Dimension;
+import java.awt.Font;
+import java.awt.Graphics2D;
+import java.awt.Graphics;
+import java.awt.GraphicsEnvironment;
+import java.awt.Point;
+import java.awt.Rectangle;
+import java.awt.RenderingHints;
+import java.awt.Toolkit;
+import java.awt.datatransfer.DataFlavor;
+import java.awt.datatransfer.StringSelection;
+import java.awt.datatransfer.UnsupportedFlavorException;
+import java.awt.event.ActionEvent;
+import java.awt.event.FocusAdapter;
+import java.awt.event.FocusEvent;
+import java.awt.event.InputEvent;
+import java.awt.event.KeyAdapter;
+import java.awt.event.KeyEvent;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
+import java.awt.font.FontRenderContext;
+import java.awt.geom.Path2D;
+import java.awt.geom.Rectangle2D;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.function.IntFunction;
+import javax.swing.AbstractAction;
+import javax.swing.Icon;
+import javax.swing.JComponent;
+import javax.swing.JScrollPane;
+import javax.swing.JViewport;
+import javax.swing.Scrollable;
+import javax.swing.SwingConstants;
+import javax.swing.SwingUtilities;
+import javax.swing.Timer;
+
+/**
+ * The code editor: a custom-painted component that draws only the lines inside the clip, one run of text per stretch
+ * of same-coloured tokens. Text sits on a monospaced grid. Painting goes through Java2D, so with
+ * {@code -Dsun.java2d.opengl=true} it runs on the GPU.
+ */
+public final class CodeEditor extends JComponent implements Scrollable, Document.Listener {
+
+    private static final Escaper HTML = HtmlEscapers.htmlEscaper();
+
+    /**
+     * What the editor asks of the window around it.
+     */
+    public interface Host {
+        boolean canNavigate(CodeEditor editor, Pos pos);
+
+        void navigate(CodeEditor editor, Pos pos, Point point);
+
+        void caretMoved(CodeEditor editor);
+
+        void documentChanged(CodeEditor editor);
+
+        /**
+         * Says something in the status bar, such as why a command did nothing; an editor outside the main window says
+         * nothing.
+         */
+        default void showMessage(String text) {
+        }
+
+        /**
+         * Asks for code completion at the caret: {@code explicit} when the user asked (the completion key), not when
+         * typing a dot did; the answer comes back through {@link CodeEditor#showCompletions}.
+         */
+        default void complete(CodeEditor editor, boolean explicit) {
+        }
+
+        /**
+         * Shows the editor's context menu at a point in it, for the caret's position: asked by a right-click (or
+         * Ctrl+click on a Mac), which first puts the caret where it clicked, or by the context menu key. An editor
+         * outside the main window has none.
+         */
+        default void showContextMenu(CodeEditor editor, Point point) {
+        }
+
+        /**
+         * Shows what can be done about the problems at the caret (Alt+Enter): their fixes, and turning their
+         * inspections off. An editor outside the main window has none.
+         */
+        default void showContextActions(CodeEditor editor) {
+        }
+    }
+
+    /**
+     * Extra painting for diffs, drawn behind the text: a background per line, highlighted character ranges, and thin
+     * markers between lines where the other side has lines this one lacks.
+     */
+    interface Decorations {
+
+        /**
+         * The line's background, or null for none.
+         */
+        Color background(int line);
+
+        /**
+         * Character ranges to highlight as (start, end) pairs, or null.
+         */
+        int[] spans(int line);
+
+        /**
+         * The colour of the line's highlighted ranges.
+         */
+        Color spanColor(int line);
+
+        /**
+         * The colour of a thin marker on the top edge of a line ({@code line} may equal the line count, for the bottom
+         * edge of the last line), or null for none.
+         */
+        Color markerAbove(int line);
+    }
+
+    private value record Link(int line, int start, int end) {
+    }
+
+    static final int TAB_SIZE = 4;
+    private static final float LEFT_PADDING = 8f;
+    private static final int EXTRA_LINES = 5;
+    private static final int EXTRA_COLUMNS = 8;
+    static final int MENU_MASK = menuShortcutMask();
+    static final String MENU_KEY = (MENU_MASK == InputEvent.META_DOWN_MASK) ? "meta" : "ctrl";
+
+    private final Document document;
+    private final Highlighter highlighter;
+    private final Host host;
+    private float advance;
+    private int lineHeight;
+    private int baselineOffset;
+    private final Timer caretTimer;
+    private final Timer flashTimer;
+    private Gutter gutter;
+    private Pos caret = new Pos(0, 0);
+    private Pos anchor = caret;
+    private double preferredVisualColumn = -1;
+    private boolean caretOn = true;
+    private int maxVisualColumns;
+    private Dimension lastPreferredSize;
+    private Link link;
+    private Point lastMouse;
+    private int flashLine = -1;
+
+    /**
+     * The light bulb on the caret's line, the sign that Alt+Enter offers something there, or null.
+     */
+    private Icon bulb;
+    private boolean editable = true;
+    private Decorations decorations;
+    private IntFunction<Color> lineBackgrounds = _ -> null;
+    private List<Found> found = List.of();
+
+    /**
+     * The problems javac found in the file, in order, underlined; they follow edits until the next analysis replaces
+     * them.
+     */
+    private List<Squiggle> squiggles = List.of();
+
+    /**
+     * Code completion's list, made when first shown.
+     */
+    private CompletionPopup completion;
+
+    /**
+     * Where the {@code (} of a method or constructor completion was inserted, so a {@code )} typed at the {@code )} that
+     * came with it steps over it; null when there is none.
+     */
+    private Pos completedParenthesis;
+    private final List<IdeAction> boundActions = new ArrayList<>();
+
+    /**
+     * The bracket beside the caret and its partner, or null; worked out again when it is painted after the caret or the
+     * text moved.
+     */
+    private Brackets.Match brackets;
+    private boolean bracketsStale = true;
+
+    /**
+     * The blocks folded, and which rows the lines shown are on; nothing is folded unless the editor is foldable.
+     */
+    private final Folds folds;
+    private boolean foldable;
+
+    CodeEditor(Document document, Highlighter highlighter, Host host) {
+        this.document = document;
+        this.highlighter = highlighter;
+        this.host = host;
+        measure(Theme.editorFont());
+        for (var line = 0; line < document.lineCount(); line++) {
+            maxVisualColumns = Math.max(maxVisualColumns, visualColumn(document.line(line), Integer.MAX_VALUE));
+        }
+        // Added as a listener before the editor, so the folds have followed an edit before the editor asks about rows.
+        folds = new Folds(document, TAB_SIZE);
+        lastPreferredSize = getPreferredSize();
+        setOpaque(true);
+        setFocusable(true);
+        setFocusTraversalKeysEnabled(false);
+        setCursor(Cursor.getPredefinedCursor(Cursor.TEXT_CURSOR));
+        caretTimer = new Timer(530, _ -> {
+            caretOn = !caretOn;
+            repaintCaret();
+        });
+        flashTimer = new Timer(700, _ -> {
+            flashLine = -1;
+            repaint();
+        });
+        flashTimer.setRepeats(false);
+        document.addListener(this);
+        installKeyBindings();
+        installListeners();
+        Theme.follow(this, this::followFont);
+    }
+
+    /**
+     * Stops following the document and stops the caret's blinking, for an editor that goes away while its document stays,
+     * as a diff window's editor of a file open in a tab does.
+     */
+    void detach() {
+        document.removeListener(this);
+        highlighter.detach();
+        caretTimer.stop();
+        flashTimer.stop();
+    }
+
+    /**
+     * Takes a font, and the width of its letters and the height of its lines.
+     */
+    private void measure(Font font) {
+        setFont(font);
+        var fontRenderContext = new FontRenderContext(null, true, true);
+        advance = (float) font.getStringBounds("m", fontRenderContext).getWidth();
+        var metrics = font.getLineMetrics("Mg", fontRenderContext);
+        var textHeight = metrics.getAscent() + metrics.getDescent();
+        lineHeight = Math.round(textHeight * 1.35f);
+        baselineOffset = Math.round(((lineHeight - textHeight) / 2) + metrics.getAscent());
+    }
+
+    /**
+     * Takes the editor font when another one is put in use, keeping the caret in view.
+     */
+    private void followFont() {
+        var font = Theme.editorFont();
+        if (font.equals(getFont())) {
+            return;
+        }
+        measure(font);
+        lastPreferredSize = getPreferredSize();
+        revalidate();
+        repaint();
+        if (gutter != null) {
+            gutter.setFont(font);
+            gutter.revalidate();
+            gutter.repaint();
+        }
+        SwingUtilities.invokeLater(this::scrollToCaret);
+    }
+
+    /**
+     * Ctrl, or Cmd on macOS. Ctrl when headless, where the toolkit cannot tell.
+     */
+    private static int menuShortcutMask() {
+        if (GraphicsEnvironment.isHeadless()) {
+            return InputEvent.CTRL_DOWN_MASK;
+        }
+        return Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx();
+    }
+
+    void setGutter(Gutter gutter) {
+        this.gutter = gutter;
+    }
+
+    /**
+     * Lets blocks be folded, as in a file's editor; the diff and merge windows' editors keep every line shown, as they
+     * line their sides up line by line.
+     */
+    void setFoldable(boolean foldable) {
+        this.foldable = foldable;
+        if (!foldable) {
+            folds.unfoldAll();
+            foldsChanged();
+        }
+    }
+
+    boolean isFoldable() {
+        return foldable;
+    }
+
+    Folds folds() {
+        return folds;
+    }
+
+    /**
+     * The top of the row a line is shown on (a hidden line: the row of the fold hiding it).
+     */
+    int topOf(int line) {
+        return folds.rowOf(line) * lineHeight;
+    }
+
+    /**
+     * Shows a light bulb on the caret's line, or none.
+     */
+    void setBulb(Icon icon) {
+        if (bulb == icon) {
+            return;
+        }
+        bulb = icon;
+        repaint();
+        if (gutter != null) {
+            gutter.repaint();
+        }
+    }
+
+    Icon bulb() {
+        return bulb;
+    }
+
+    /**
+     * Where the light bulb is drawn, in the caret line's indent; null when there is none, or the indent has no room for
+     * it, when the gutter shows it.
+     */
+    Rectangle bulbBounds() {
+        if (bulb == null) {
+            return null;
+        }
+        var text = document.line(caret.line());
+        var indent = 0;
+        while ((indent < text.length()) && Character.isWhitespace(text.charAt(indent))) {
+            indent++;
+        }
+        var left = Math.round(xForColumn(text, 0));
+        if (xForColumn(text, indent) - left < bulb.getIconWidth() + 2) {
+            return null;
+        }
+        var top = topOf(caret.line()) + ((lineHeight - bulb.getIconHeight()) / 2);
+        return new Rectangle(left, top, bulb.getIconWidth(), bulb.getIconHeight());
+    }
+
+    /**
+     * Shows what Alt+Enter offers at the caret, as a click on the light bulb does.
+     */
+    void showContextActions() {
+        host.showContextActions(this);
+    }
+
+    /**
+     * The line shown at a height, the first or last when above or below them all.
+     */
+    int lineAtY(int y) {
+        return folds.lineAtRow(Math.max(0, y / lineHeight));
+    }
+
+    /**
+     * The line shown at a height, or -1 when below the last row.
+     */
+    int shownLineAtY(int y) {
+        var row = y / lineHeight;
+        return ((y < 0) || (row >= folds.rowCount())) ? -1 : folds.lineAtRow(row);
+    }
+
+    /**
+     * Folds the innermost block around the caret not folded yet; the caret, if hidden, moves to the end of the block's
+     * first line. Pressed again it folds the block around that one.
+     */
+    void foldAtCaret() {
+        if (!foldable) {
+            return;
+        }
+        var start = folds.foldAround(caret.line());
+        if (start < 0) {
+            host.showMessage("There is no block to fold here: a block is a line followed by lines indented deeper");
+            return;
+        }
+        afterFolding(start);
+    }
+
+    /**
+     * Unfolds the fold on the caret's line.
+     */
+    void unfoldAtCaret() {
+        if (foldable && folds.unfold(caret.line())) {
+            foldsChanged();
+        }
+    }
+
+    void foldAll() {
+        if (foldable) {
+            folds.foldAll();
+            afterFolding(-1);
+        }
+    }
+
+    void unfoldAll() {
+        if (foldable) {
+            folds.unfoldAll();
+            foldsChanged();
+        }
+    }
+
+    /**
+     * Folds or unfolds the block a line starts, as a click on its arrow in the gutter does.
+     */
+    void toggleFold(int line) {
+        if (!foldable) {
+            return;
+        }
+        if (folds.isFolded(line)) {
+            folds.unfold(line);
+            foldsChanged();
+        } else if (folds.fold(line)) {
+            afterFolding(line);
+        }
+    }
+
+    /**
+     * Keeps the caret and the selection's anchor on lines shown after folding: a hidden one moves to the end of the
+     * line of the fold that hides it.
+     */
+    private void afterFolding(int start) {
+        if (folds.isHidden(anchor.line())) {
+            var line = folds.lineAtRow(folds.rowOf(anchor.line()));
+            anchor = new Pos(line, document.line(line).length());
+        }
+        foldsChanged();
+        if (folds.isHidden(caret.line())) {
+            var line = (start >= 0) ? start : folds.lineAtRow(folds.rowOf(caret.line()));
+            moveCaret(new Pos(line, document.line(line).length()), hasSelection());
+        }
+    }
+
+    /**
+     * Lays the editor out again after folds changed how many rows it has.
+     */
+    private void foldsChanged() {
+        var preferredSize = getPreferredSize();
+        if (!preferredSize.equals(lastPreferredSize)) {
+            lastPreferredSize = preferredSize;
+            revalidate();
+        }
+        repaint();
+        if (gutter != null) {
+            gutter.revalidate();
+            gutter.repaint();
+        }
+    }
+
+    /**
+     * Turns typing, pasting, cutting and undo off or on. A read-only editor still allows selecting and copying.
+     */
+    void setEditable(boolean editable) {
+        this.editable = editable;
+    }
+
+    boolean isEditable() {
+        return editable;
+    }
+
+    /**
+     * A stretch of text Find found, from {@code start} up to {@code end}.
+     */
+    value record Found(Pos start, Pos end) {
+    }
+
+    /**
+     * Gives the stretches of text Find found, in order, a background; none clears them.
+     */
+    void setFound(List<Found> matches) {
+        found = List.copyOf(matches);
+        repaint();
+    }
+
+    List<Found> found() {
+        return found;
+    }
+
+    /**
+     * A problem in the text, from {@code start} up to {@code end} (equal when it is at one place), underlined with a
+     * wavy line, red for an error and amber for a warning; its message is the underline's tooltip.
+     */
+    value record Squiggle(Pos start, Pos end, Severity severity, String message) {
+
+        boolean error() {
+            return severity == Severity.ERROR;
+        }
+    }
+
+    /**
+     * How a problem is underlined: an error with a red wave, a warning with an amber one, and a weak warning, a
+     * suggestion, with a fainter amber one.
+     */
+    enum Severity {
+        WEAK,
+        WARNING,
+        ERROR
+    }
+
+    /**
+     * Underlines problems, which are sorted by where they start; none clears them.
+     */
+    void setSquiggles(List<Squiggle> problems) {
+        var sorted = new ArrayList<>(problems);
+        sorted.sort(Comparator.comparing(Squiggle::start));
+        squiggles = List.copyOf(sorted);
+        // An empty tooltip text registers the editor with the tooltip manager, which then asks getToolTipText.
+        setToolTipText(squiggles.isEmpty() ? null : "");
+        repaint();
+    }
+
+    List<Squiggle> squiggles() {
+        return squiggles;
+    }
+
+    /**
+     * The messages of the problems under the mouse, one per line, or null when it is on none.
+     */
+    @Override
+    public String getToolTipText(MouseEvent event) {
+        var at = charAt(event.getPoint());
+        if (at == null) {
+            var line = shownLineAtY(event.getY());
+            if (line < 0) {
+                return null;
+            }
+            at = new Pos(line, document.line(line).length());
+        }
+        var messages = new ArrayList<String>();
+        for (var squiggle : squiggles) {
+            if (covers(squiggle, at)) {
+                messages.add(HTML.escape(squiggle.message()).replace("\n", "<br>"));
+            }
+        }
+        return messages.isEmpty() ? null : "<html>" + String.join("<hr>", messages) + "</html>";
+    }
+
+    /**
+     * Whether a squiggle is drawn under the character at a position: one at a single place is drawn under the character
+     * there, or under the space after the line's end.
+     */
+    private boolean covers(Squiggle squiggle, Pos at) {
+        var end = squiggle.end();
+        if (squiggle.start().equals(end)) {
+            end = new Pos(end.line(), end.column() + 1);
+        }
+        return (squiggle.start().compareTo(at) <= 0) && (at.compareTo(end) < 0);
+    }
+
+    /**
+     * Shows code completion's list for the name that starts at {@code start}, filtered by what has been typed of it,
+     * unless the caret has left the name since it was asked for; an import goes before line {@code importLine}. Returns
+     * whether anything is shown.
+     */
+    boolean showCompletions(Pos start, List<CompletionPopup.Item> items, int importLine) {
+        var typed = typedSince(start);
+        if ((typed == null) || items.isEmpty()) {
+            return false;
+        }
+        if (completion == null) {
+            completion = new CompletionPopup(this, this::acceptCompletion);
+        }
+        return completion.show(start, items, importLine, typed);
+    }
+
+    /**
+     * Whether the caret is still in the name that starts at {@code start}, with no selection: where it was when
+     * completion was asked for, or further along the name.
+     */
+    boolean isTypingAt(Pos start) {
+        return typedSince(start) != null;
+    }
+
+    boolean isCompleting() {
+        return (completion != null) && completion.isShowing();
+    }
+
+    CompletionPopup completion() {
+        return completion;
+    }
+
+    void hideCompletions() {
+        if (completion != null) {
+            completion.hide();
+        }
+    }
+
+    /**
+     * What has been typed of a name from {@code start} to the caret, or null when the caret is not in it.
+     */
+    private String typedSince(Pos start) {
+        if (hasSelection() || (caret.line() != start.line()) || (caret.column() < start.column())) {
+            return null;
+        }
+        var line = document.line(caret.line());
+        if (caret.column() > line.length()) {
+            return null;
+        }
+        var typed = line.substring(start.column(), caret.column());
+        for (var i = 0; i < typed.length(); i++) {
+            if (!Character.isJavaIdentifierPart(typed.charAt(i))) {
+                return null;
+            }
+        }
+        return typed;
+    }
+
+    /**
+     * Filters the list as the name is typed, and hides it when the caret leaves the name.
+     */
+    private void updateCompletion() {
+        if (!isCompleting()) {
+            return;
+        }
+        var typed = typedSince(completion.start());
+        if (typed == null) {
+            completion.hide();
+        } else {
+            completion.filter(typed);
+        }
+    }
+
+    /**
+     * Puts the chosen completion in place of what has been typed of the name, with its import when it needs one; a
+     * method's {@code ()} is left out when a {@code (} follows already.
+     */
+    void acceptCompletion() {
+        if (!isCompleting()) {
+            return;
+        }
+        var item = completion.selected();
+        var start = completion.start();
+        var importLine = completion.importLine();
+        completion.hide();
+        if ((item == null) || !editable) {
+            return;
+        }
+        var end = caret;
+        if (item.importText() != null) {
+            var at = new Pos(Math.min(importLine, document.lineCount()), 0);
+            replace(at, at, item.importText());
+            var added = (int) item.importText().chars().filter(c -> c == '\n').count();
+            if (at.line() <= start.line()) {
+                start = new Pos(start.line() + added, start.column());
+                end = new Pos(end.line() + added, end.column());
+            }
+        }
+        var insert = item.completion().insert();
+        var caretIn = item.completion().caret();
+        var line = document.line(end.line());
+        var parenthesisFollows = (end.column() < line.length()) && (line.charAt(end.column()) == '(');
+        if (insert.endsWith("()") && parenthesisFollows) {
+            insert = insert.substring(0, insert.length() - 2);
+            caretIn = insert.length() + 1;
+        }
+        replace(start, end, insert);
+        moveCaretTo(new Pos(start.line(), start.column() + caretIn));
+        var inside = insert.endsWith("()") && (caretIn == insert.length() - 1);
+        completedParenthesis = inside ? new Pos(start.line(), start.column() + insert.length() - 2) : null;
+    }
+
+    /**
+     * Hands a key to the completion list while it is shown: Up, Down, Page Up and Page Down choose, Enter and Tab
+     * accept, Escape closes. Returns whether the list took it.
+     */
+    private boolean completionKey(KeyEvent event) {
+        if (!isCompleting() || (event.getModifiersEx() != 0)) {
+            return false;
+        }
+        switch (event.getKeyCode()) {
+            case KeyEvent.VK_UP -> completion.move(-1);
+            case KeyEvent.VK_DOWN -> completion.move(1);
+            case KeyEvent.VK_PAGE_UP -> completion.move(-completion.page());
+            case KeyEvent.VK_PAGE_DOWN -> completion.move(completion.page());
+            case KeyEvent.VK_ENTER, KeyEvent.VK_TAB -> acceptCompletion();
+            case KeyEvent.VK_ESCAPE -> completion.hide();
+            default -> {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Whether a {@code )} typed now steps over the one a completion inserted: the caret is before it, and the
+     * parentheses typed since its {@code (} are balanced.
+     */
+    private boolean stepsOverParenthesis() {
+        var open = completedParenthesis;
+        if ((open == null) || (caret.line() != open.line()) || (caret.column() <= open.column()) || hasSelection()) {
+            return false;
+        }
+        var line = document.line(caret.line());
+        if ((caret.column() >= line.length()) || (line.charAt(caret.column()) != ')') || (line.charAt(open.column()) != '(')) {
+            return false;
+        }
+        var depth = 0;
+        for (var i = open.column() + 1; i < caret.column(); i++) {
+            var c = line.charAt(i);
+            if (c == '(') {
+                depth++;
+            } else if (c == ')') {
+                depth--;
+            }
+            if (depth < 0) {
+                return false;
+            }
+        }
+        return depth == 0;
+    }
+
+    /**
+     * Moves the caret to the next problem after it, going round after the last, and says what it is.
+     */
+    void goToNextProblem() {
+        goToProblem(true);
+    }
+
+    /**
+     * Moves the caret to the problem before it, going round before the first, and says what it is.
+     */
+    void goToPreviousProblem() {
+        goToProblem(false);
+    }
+
+    private void goToProblem(boolean forward) {
+        if (squiggles.isEmpty()) {
+            host.showMessage("There are no problems in this file");
+            return;
+        }
+        Squiggle target = null;
+        if (forward) {
+            for (var squiggle : squiggles) {
+                if (squiggle.start().compareTo(caret) > 0) {
+                    target = squiggle;
+                    break;
+                }
+            }
+        } else {
+            for (var squiggle : squiggles.reversed()) {
+                if (squiggle.start().compareTo(caret) < 0) {
+                    target = squiggle;
+                    break;
+                }
+            }
+        }
+        if (target == null) {
+            target = forward ? squiggles.getFirst() : squiggles.getLast();
+        }
+        moveCaretTo(document.clamp(target.start()));
+        showPosition(caret, false);
+        var message = target.message().lines().findFirst().orElse("");
+        host.showMessage((target.error() ? "Error: " : "Warning: ") + message);
+    }
+
+    /**
+     * Moves the squiggles after an edit: those below it by the lines it added or removed; those on lines it changed
+     * stay when it replaced lines one for one (typing on a line), and go when it added or removed lines there.
+     */
+    private void shiftSquiggles(int firstLine, int removedLines, int insertedLines) {
+        if (squiggles.isEmpty()) {
+            return;
+        }
+        var delta = insertedLines - removedLines;
+        var kept = new ArrayList<Squiggle>();
+        for (var squiggle : squiggles) {
+            var start = squiggle.start();
+            var end = squiggle.end();
+            if (end.line() < firstLine) {
+                kept.add(squiggle);
+            } else if (start.line() >= firstLine + removedLines) {
+                var moved = new Pos(start.line() + delta, start.column());
+                kept.add(new Squiggle(moved, new Pos(end.line() + delta, end.column()), squiggle.severity(), squiggle.message()));
+            } else if (delta == 0) {
+                kept.add(squiggle);
+            }
+        }
+        squiggles = List.copyOf(kept);
+        if (squiggles.isEmpty()) {
+            setToolTipText(null);
+        }
+    }
+
+    /**
+     * Selects a stretch of text, with the caret at its end, scrolling it into view.
+     */
+    void select(Pos start, Pos end) {
+        moveCaret(start, false);
+        moveCaret(end, true);
+    }
+
+    /**
+     * Replaces a stretch of text as one change that undo takes back, and puts the caret after the new text. Does
+     * nothing in a read-only editor.
+     */
+    void replace(Pos start, Pos end, String text) {
+        if (!editable) {
+            return;
+        }
+        moveCaret(document.replace(start, end, text, caret), false);
+    }
+
+    void setDecorations(Decorations decorations) {
+        this.decorations = decorations;
+        repaint();
+    }
+
+    /**
+     * Gives lines a background of their own, under the diff decorations: a breakpoint's line, the line a debugged
+     * program stopped at. The function returns null for a plain line.
+     */
+    void setLineBackgrounds(IntFunction<Color> backgrounds) {
+        lineBackgrounds = backgrounds;
+        repaint();
+    }
+
+    public Document document() {
+        return document;
+    }
+
+    float advance() {
+        return advance;
+    }
+
+    int lineHeight() {
+        return lineHeight;
+    }
+
+    int baselineOffset() {
+        return baselineOffset;
+    }
+
+    public Pos caret() {
+        return caret;
+    }
+
+    public boolean hasLink() {
+        return link != null;
+    }
+
+    /**
+     * Returns the point just below a position, where a popup about it can appear.
+     */
+    Point pointBelow(Pos pos) {
+        return new Point(Math.round(xFor(pos)), topOf(pos.line()) + lineHeight);
+    }
+
+    /**
+     * Returns the point in the middle of the character at a position.
+     */
+    public Point pointAt(Pos pos) {
+        return new Point(Math.round(xFor(pos) + (advance / 2)), topOf(pos.line()) + (lineHeight / 2));
+    }
+
+    /**
+     * Moves the caret to a position, scrolls it to the middle of the view and, if asked, briefly highlights its line.
+     */
+    public void showPosition(Pos pos, boolean flash) {
+        showPosition(pos, flash, 5);
+    }
+
+    private void showPosition(Pos pos, boolean flash, int attemptsLeft) {
+        if ((!isShowing() || (getVisibleRect().height == 0)) && (attemptsLeft > 0)) {
+            // A newly opened tab is not laid out yet: try again once it is.
+            SwingUtilities.invokeLater(() -> showPosition(pos, flash, attemptsLeft - 1));
+            return;
+        }
+        var target = document.clamp(pos);
+        moveCaret(target, false);
+        var visible = getVisibleRect();
+        var y = Math.max(0, topOf(target.line()) - ((visible.height - lineHeight) / 2));
+        var x = Math.max(0, Math.round(xFor(target) - (advance * 4)));
+        scrollRectToVisible(new Rectangle(x, y, Math.round(advance * 8), visible.height));
+        if (flash) {
+            flashLine = target.line();
+            flashTimer.restart();
+        }
+        requestFocusInWindow();
+    }
+
+    @Override
+    public void linesChanged(int firstLine, int removedLines, int insertedLines) {
+        for (var line = firstLine; line < firstLine + insertedLines; line++) {
+            maxVisualColumns = Math.max(maxVisualColumns, visualColumn(document.line(line), Integer.MAX_VALUE));
+        }
+        caret = document.clamp(caret);
+        anchor = document.clamp(anchor);
+        link = null;
+        bracketsStale = true;
+        shiftSquiggles(firstLine, removedLines, insertedLines);
+        folds.reveal(caret.line());
+        var preferredSize = getPreferredSize();
+        if (!preferredSize.equals(lastPreferredSize)) {
+            lastPreferredSize = preferredSize;
+            revalidate();
+            // Lay out now, so that scrolling to a newly added line works straight away.
+            var scrollPane = SwingUtilities.getAncestorOfClass(JScrollPane.class, this);
+            if (scrollPane != null) {
+                scrollPane.validate();
+            }
+        }
+        repaint();
+        if (gutter != null) {
+            gutter.repaint();
+        }
+        host.documentChanged(this);
+    }
+
+    static void applyTextHints(Graphics2D g) {
+        var desktopHints = Toolkit.getDefaultToolkit().getDesktopProperty("awt.font.desktophints");
+        if (desktopHints instanceof Map<?, ?> hints) {
+            g.addRenderingHints(hints);
+        } else {
+            g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+        }
+        g.setRenderingHint(RenderingHints.KEY_FRACTIONALMETRICS, RenderingHints.VALUE_FRACTIONALMETRICS_ON);
+    }
+
+    @Override
+    protected void paintComponent(Graphics graphics) {
+        var g = (Graphics2D) graphics;
+        applyTextHints(g);
+        var clip = g.getClipBounds();
+        g.setColor(Theme.color(Key.BACKGROUND));
+        g.fillRect(clip.x, clip.y, clip.width, clip.height);
+        g.setFont(getFont());
+        var firstRow = Math.max(0, clip.y / lineHeight);
+        var lastRow = Math.min(folds.rowCount() - 1, (clip.y + clip.height) / lineHeight);
+        var selectionStart = selectionStart();
+        var selectionEnd = selectionEnd();
+        var hasSelection = hasSelection();
+        var match = brackets();
+        var line = folds.lineAtRow(firstRow);
+        for (var row = firstRow; (row <= lastRow) && (line < document.lineCount()); row++, line = folds.nextShown(line)) {
+            var top = row * lineHeight;
+            var text = document.line(line);
+            var background = (decorations == null) ? null : decorations.background(line);
+            if (background == null) {
+                background = lineBackgrounds.apply(line);
+            }
+            if (line == flashLine) {
+                g.setColor(Theme.color(Key.FLASH));
+                g.fillRect(clip.x, top, clip.width, lineHeight);
+            } else if (background != null) {
+                g.setColor(background);
+                g.fillRect(clip.x, top, clip.width, lineHeight);
+            } else if ((line == caret.line()) && !hasSelection && editable) {
+                g.setColor(Theme.color(Key.CURRENT_LINE));
+                g.fillRect(clip.x, top, clip.width, lineHeight);
+            }
+            if (decorations != null) {
+                paintSpans(g, line, text, top);
+            }
+            paintFound(g, line, text, top);
+            paintBrackets(g, match, line, text, top);
+            if (hasSelection && (line >= selectionStart.line()) && (line <= selectionEnd.line())) {
+                paintSelection(g, line, text, top, selectionStart, selectionEnd);
+            }
+            paintText(g, line, text, top + baselineOffset, clip.x, clip.x + clip.width);
+            paintSquiggles(g, line, text, top);
+            if (folds.isFolded(line)) {
+                paintPlaceholder(g, line, text, top);
+            }
+        }
+        if (decorations != null) {
+            // Only the diff and merge windows have decorations, and they fold nothing: rows are lines.
+            for (var marked = firstRow; marked <= lastRow + 1; marked++) {
+                var marker = decorations.markerAbove(marked);
+                if (marker != null) {
+                    g.setColor(marker);
+                    g.fillRect(clip.x, (marked * lineHeight) - 1, clip.width, 2);
+                }
+            }
+        }
+        var bulbAt = bulbBounds();
+        if (bulbAt != null) {
+            bulb.paintIcon(this, g, bulbAt.x, bulbAt.y);
+        }
+        if (caretOn && hasFocus() && editable) {
+            g.setColor(Theme.color(Key.CARET));
+            g.fillRect(Math.round(xFor(caret)), topOf(caret.line()), 2, lineHeight);
+        }
+    }
+
+    /**
+     * The box after a folded block's first line that stands for its hidden lines; a click on it unfolds them.
+     */
+    private Rectangle2D.Float placeholder(int line, String text) {
+        var left = xForColumn(text, text.length()) + advance;
+        return new Rectangle2D.Float(left, topOf(line) + 2, advance * 3, lineHeight - 4);
+    }
+
+    private void paintPlaceholder(Graphics2D g, int line, String text, int top) {
+        var box = placeholder(line, text);
+        box.y = top + 2;
+        g.setColor(Theme.color(Key.CURRENT_LINE));
+        g.fill(box);
+        g.setColor(Theme.color(Key.LINE_NUMBER));
+        g.draw(box);
+        g.drawString("…", box.x + advance, top + baselineOffset);
+    }
+
+    private void paintSpans(Graphics2D g, int line, String text, int top) {
+        var spans = decorations.spans(line);
+        if (spans == null) {
+            return;
+        }
+        g.setColor(decorations.spanColor(line));
+        for (var i = 0; i + 1 < spans.length; i += 2) {
+            var left = xForColumn(text, Math.min(spans[i], text.length()));
+            var right = xForColumn(text, Math.min(spans[i + 1], text.length()));
+            g.fill(new Rectangle2D.Float(left, top, Math.max(right - left, 2f), lineHeight));
+        }
+    }
+
+    /**
+     * Paints the background of what Find found on a line: the first match that reaches the line is found by halving.
+     */
+    private void paintFound(Graphics2D g, int line, String text, int top) {
+        if (found.isEmpty()) {
+            return;
+        }
+        var low = 0;
+        var high = found.size();
+        while (low < high) {
+            var middle = (low + high) >>> 1;
+            if (found.get(middle).end().line() < line) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        g.setColor(Theme.color(Key.SEARCH_MATCH));
+        for (var i = low; (i < found.size()) && (found.get(i).start().line() <= line); i++) {
+            var match = found.get(i);
+            var from = (match.start().line() == line) ? match.start().column() : 0;
+            var to = (match.end().line() == line) ? match.end().column() : text.length();
+            var left = xForColumn(text, Math.min(from, text.length()));
+            var right = xForColumn(text, Math.min(to, text.length()));
+            if (match.end().line() > line) {
+                right += advance;
+            }
+            g.fill(new Rectangle2D.Float(left, top, Math.max(right - left, 2f), lineHeight));
+        }
+    }
+
+    /**
+     * Underlines the problems on a line with a wavy line along the bottom of its row; warnings first, so an error on the
+     * same text shows on top.
+     */
+    private void paintSquiggles(Graphics2D g, int line, String text, int top) {
+        if (squiggles.isEmpty()) {
+            return;
+        }
+        for (var severity : Severity.values()) {
+            g.setColor(underline(severity));
+            for (var squiggle : squiggles) {
+                if ((squiggle.severity() != severity) || (squiggle.start().line() > line) || (squiggle.end().line() < line)) {
+                    continue;
+                }
+                var from = (squiggle.start().line() == line) ? Math.min(squiggle.start().column(), text.length()) : 0;
+                var to = (squiggle.end().line() == line) ? Math.min(squiggle.end().column(), text.length()) : text.length();
+                var left = xForColumn(text, from);
+                var right = xForColumn(text, to);
+                if (right - left < advance) {
+                    right = left + advance;
+                }
+                paintWave(g, left, right, top + lineHeight - 3);
+            }
+        }
+    }
+
+    /**
+     * The colour of a severity's wave: a weak warning's is the warning's, fainter.
+     */
+    private static Color underline(Severity severity) {
+        return switch (severity) {
+            case ERROR -> Theme.color(Key.ERROR_UNDERLINE);
+            case WARNING -> Theme.color(Key.WARNING_UNDERLINE);
+            case WEAK -> {
+                var warning = Theme.color(Key.WARNING_UNDERLINE);
+                yield new Color(warning.getRed(), warning.getGreen(), warning.getBlue(), 120);
+            }
+        };
+    }
+
+    private static void paintWave(Graphics2D g, float left, float right, int y) {
+        var wave = new Path2D.Float();
+        wave.moveTo(left, y + 1);
+        var up = true;
+        for (var x = left + 2; x < right + 2; x += 2) {
+            wave.lineTo(x, up ? y - 1 : y + 1);
+            up = !up;
+        }
+        var stroke = g.getStroke();
+        g.setStroke(new BasicStroke(1.3f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+        g.draw(wave);
+        g.setStroke(stroke);
+    }
+
+    /**
+     * Paints the background of the caret's bracket and its partner on a line, or of a bracket nothing pairs with.
+     */
+    private void paintBrackets(Graphics2D g, Brackets.Match match, int line, String text, int top) {
+        switch (match) {
+            case null -> {
+            }
+            case Brackets.Matched(var bracket, var partner) -> {
+                g.setColor(Theme.color(Key.BRACKET_MATCH));
+                paintCharacter(g, bracket, line, text, top);
+                paintCharacter(g, partner, line, text, top);
+            }
+            case Brackets.Unmatched(var bracket) -> {
+                g.setColor(Theme.color(Key.BRACKET_UNMATCHED));
+                paintCharacter(g, bracket, line, text, top);
+            }
+        }
+    }
+
+    private void paintCharacter(Graphics2D g, Pos pos, int line, String text, int top) {
+        if ((pos.line() == line) && (pos.column() < text.length())) {
+            var left = xForColumn(text, pos.column());
+            var right = xForColumn(text, pos.column() + 1);
+            g.fill(new Rectangle2D.Float(left, top, right - left, lineHeight));
+        }
+    }
+
+    /**
+     * The bracket beside the caret and what pairs with it, or null when the caret is beside no bracket.
+     */
+    Brackets.Match brackets() {
+        if (bracketsStale) {
+            brackets = Brackets.at(highlighter, document, caret);
+            bracketsStale = false;
+        }
+        return brackets;
+    }
+
+    /**
+     * Moves the caret to the bracket that pairs with the one beside it: from just before a bracket to just before its
+     * partner, from just after one to just after its partner, so pressing it again comes back.
+     */
+    void goToMatchingBracket() {
+        if (!(brackets() instanceof Brackets.Matched(var bracket, var partner))) {
+            host.showMessage("There is no matching bracket beside the caret");
+            return;
+        }
+        var after = !bracket.equals(caret);
+        moveCaret(after ? new Pos(partner.line(), partner.column() + 1) : partner, false);
+    }
+
+    /**
+     * Comments the lines of the selection, or the caret's line, with the language's line comment, or takes their
+     * comments off when all are commented; one change that undo takes back. Without a selection the caret then moves
+     * down a line, so lines can be commented one after another.
+     */
+    void toggleLineComment() {
+        if (!editable) {
+            return;
+        }
+        var marker = highlighter.language().lineComment();
+        if (marker == null) {
+            host.showMessage(highlighter.language().name() + " has no line comments");
+            return;
+        }
+        var hadSelection = hasSelection();
+        var firstLine = selectionStart().line();
+        var lastLine = selectionEnd().line();
+        if (hadSelection && (selectionEnd().column() == 0) && (lastLine > firstLine)) {
+            lastLine--;
+        }
+        var toggled = LineComments.toggle(document.lines().subList(firstLine, lastLine + 1), marker);
+        var end = new Pos(lastLine, document.line(lastLine).length());
+        document.replace(new Pos(firstLine, 0), end, String.join("\n", toggled.lines()), caret);
+        var newAnchor = moved(toggled, firstLine, lastLine, anchor);
+        var newCaret = moved(toggled, firstLine, lastLine, caret);
+        if (hadSelection) {
+            anchor = newAnchor;
+            moveCaret(newCaret, true);
+        } else if (newCaret.line() < document.lineCount() - 1) {
+            moveCaret(new Pos(newCaret.line() + 1, newCaret.column()), false);
+        } else {
+            moveCaret(newCaret, false);
+        }
+    }
+
+    private static Pos moved(LineComments.Toggled toggled, int firstLine, int lastLine, Pos pos) {
+        if ((pos.line() < firstLine) || (pos.line() > lastLine)) {
+            return pos;
+        }
+        return new Pos(pos.line(), toggled.column(pos.line() - firstLine, pos.column()));
+    }
+
+    private void paintSelection(Graphics2D g, int line, String text, int top, Pos start, Pos end) {
+        var from = (line == start.line()) ? start.column() : 0;
+        var to = (line == end.line()) ? end.column() : text.length();
+        var left = xForColumn(text, from);
+        var right = xForColumn(text, to);
+        if (line < end.line()) {
+            // The line break is selected too.
+            right += advance;
+        }
+        g.setColor(Theme.color(Key.SELECTION));
+        g.fill(new Rectangle2D.Float(left, top, right - left, lineHeight));
+    }
+
+    /**
+     * Draws a line's tokens, merging neighbours of the same colour (and the spaces between them) into one string.
+     */
+    private void paintText(Graphics2D g, int line, String text, float baseline, int clipLeft, int clipRight) {
+        var tokens = highlighter.tokens(line);
+        var visual = 0;
+        var offset = 0;
+        var i = 0;
+        while (i < tokens.length) {
+            var start = tokens[i];
+            var end = tokens[i + 1];
+            var color = colorOf(line, start, tokens[i + 2]);
+            var j = i + 3;
+            while ((j < tokens.length) && (colorOf(line, tokens[j], tokens[j + 2]) == color) && isSpaces(text, end, tokens[j])) {
+                end = tokens[j + 1];
+                j += 3;
+            }
+            visual = advanceVisual(text, offset, start, visual);
+            var x = LEFT_PADDING + (visual * advance);
+            if (x > clipRight) {
+                return;
+            }
+            var endVisual = advanceVisual(text, start, end, visual);
+            var endX = LEFT_PADDING + (endVisual * advance);
+            if (endX >= clipLeft) {
+                g.setColor(color);
+                drawRun(g, text, start, end, visual, baseline, clipLeft, clipRight);
+                if (color == Theme.color(Key.LINK)) {
+                    g.fill(new Rectangle2D.Float(x, baseline + 2, endX - x, 1));
+                }
+            }
+            visual = endVisual;
+            offset = end;
+            i = j;
+        }
+    }
+
+    private Color colorOf(int line, int start, int style) {
+        if ((link != null) && (link.line() == line) && (link.start() == start)) {
+            return Theme.color(Key.LINK);
+        }
+        return Theme.scheme().style(style);
+    }
+
+    private static boolean isSpaces(String text, int from, int to) {
+        for (var k = from; k < to; k++) {
+            if (text.charAt(k) != ' ') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Draws text that may contain tabs, as segments between them, each at its column on the grid.
+     */
+    private void drawRun(Graphics2D g, String text, int start, int end, int visual, float baseline, int clipLeft, int clipRight) {
+        var segmentStart = start;
+        var segmentVisual = visual;
+        for (var k = start; k <= end; k++) {
+            if ((k < end) && (text.charAt(k) != '\t')) {
+                continue;
+            }
+            if (k > segmentStart) {
+                drawSegment(g, text, segmentStart, k, segmentVisual, baseline, clipLeft, clipRight);
+            }
+            if (k < end) {
+                segmentVisual = advanceVisual(text, segmentStart, k + 1, segmentVisual);
+                segmentStart = k + 1;
+            }
+        }
+    }
+
+    /**
+     * Draws text without tabs, cut down to the columns inside the clip, so a very long line costs no more than a short one.
+     */
+    private void drawSegment(Graphics2D g, String text, int start, int end, int visual, float baseline, int clipLeft, int clipRight) {
+        var firstColumn = (int) Math.floor((clipLeft - LEFT_PADDING) / advance) - 1;
+        var lastColumn = (int) Math.ceil((clipRight - LEFT_PADDING) / advance) + 1;
+        var from = Math.max(start, start + (firstColumn - visual));
+        var to = Math.min(end, start + (lastColumn - visual));
+        if (from >= to) {
+            return;
+        }
+        g.drawString(text.substring(from, to), LEFT_PADDING + ((visual + (from - start)) * advance), baseline);
+    }
+
+    private float xFor(Pos pos) {
+        return xForColumn(document.line(pos.line()), pos.column());
+    }
+
+    private float xForColumn(String text, int column) {
+        return LEFT_PADDING + (visualColumn(text, column) * advance);
+    }
+
+    static int visualColumn(String text, int column) {
+        return advanceVisual(text, 0, Math.min(column, text.length()), 0);
+    }
+
+    private static int advanceVisual(String text, int from, int to, int visual) {
+        var result = visual;
+        for (var k = from; k < to; k++) {
+            if (text.charAt(k) == '\t') {
+                result += TAB_SIZE - (result % TAB_SIZE);
+            } else {
+                result++;
+            }
+        }
+        return result;
+    }
+
+    /**
+     * Returns the character offset nearest to a visual column, rounding to the closer character boundary.
+     */
+    private static int columnForVisual(String text, double visual) {
+        var current = 0;
+        for (var i = 0; i < text.length(); i++) {
+            var width = (text.charAt(i) == '\t') ? TAB_SIZE - (current % TAB_SIZE) : 1;
+            if (visual < current + (width / 2.0)) {
+                return i;
+            }
+            current += width;
+        }
+        return text.length();
+    }
+
+    /**
+     * Returns the caret position nearest to a point.
+     */
+    private Pos posAt(Point point) {
+        var line = lineAtY(point.y);
+        var visual = (point.x - LEFT_PADDING) / advance;
+        return new Pos(line, columnForVisual(document.line(line), visual));
+    }
+
+    /**
+     * Returns the position of the character under a point, or null when the point is past the end of the text.
+     */
+    private Pos charAt(Point point) {
+        var line = shownLineAtY(point.y);
+        if (line < 0) {
+            return null;
+        }
+        var text = document.line(line);
+        var visual = (point.x - LEFT_PADDING) / advance;
+        var current = 0;
+        for (var i = 0; i < text.length(); i++) {
+            var width = (text.charAt(i) == '\t') ? TAB_SIZE - (current % TAB_SIZE) : 1;
+            if ((visual >= current) && (visual < current + width)) {
+                return new Pos(line, i);
+            }
+            current += width;
+        }
+        return null;
+    }
+
+    /**
+     * Makes {@code changes} to the text as one step that undo takes back, as Reformat Code and Optimize Imports do; the
+     * caret and the selection stay with the text around them. Says whether the text could be changed.
+     */
+    boolean applyChanges(List<Document.Change> changes) {
+        if (!editable) {
+            return false;
+        }
+        var hadSelection = hasSelection();
+        var newAnchor = Document.movedBy(changes, anchor);
+        var newCaret = document.replaceAll(changes, caret);
+        if (hadSelection) {
+            anchor = document.clamp(newAnchor);
+        }
+        moveCaret(newCaret, hadSelection);
+        return true;
+    }
+
+    Pos selectionStart() {
+        return Pos.min(anchor, caret);
+    }
+
+    Pos selectionEnd() {
+        return Pos.max(anchor, caret);
+    }
+
+    boolean hasSelection() {
+        return !anchor.equals(caret);
+    }
+
+    /**
+     * Puts the caret at a position, clearing the selection.
+     */
+    void moveCaretTo(Pos pos) {
+        moveCaret(pos, false);
+    }
+
+    private void moveCaret(Pos pos, boolean select) {
+        moveCaret(pos, select, true);
+    }
+
+    /**
+     * Scrolls the caret into view, with a few letters on either side of it.
+     */
+    private void scrollToCaret() {
+        scrollRectToVisible(new Rectangle(
+            Math.max(0, Math.round(xFor(caret) - (advance * 4))),
+            topOf(caret.line()),
+            Math.round(advance * 8),
+            lineHeight
+        ));
+    }
+
+    private void moveCaret(Pos pos, boolean select, boolean resetPreferredColumn) {
+        caret = document.clamp(pos);
+        bracketsStale = true;
+        if (folds.reveal(caret.line())) {
+            foldsChanged();
+        }
+        if (!select) {
+            anchor = caret;
+        }
+        if (resetPreferredColumn) {
+            preferredVisualColumn = -1;
+        }
+        caretOn = true;
+        if (hasFocus()) {
+            caretTimer.restart();
+        }
+        scrollToCaret();
+        repaint();
+        if (gutter != null) {
+            gutter.repaint();
+        }
+        if ((completedParenthesis != null) && (caret.line() != completedParenthesis.line())) {
+            completedParenthesis = null;
+        }
+        updateCompletion();
+        host.caretMoved(this);
+    }
+
+    private void repaintCaret() {
+        repaint(Math.round(xFor(caret)) - 1, topOf(caret.line()), 4, lineHeight);
+    }
+
+    private void moveHorizontal(int direction, boolean select) {
+        if (hasSelection() && !select) {
+            moveCaret((direction < 0) ? selectionStart() : selectionEnd(), false);
+            return;
+        }
+        var line = caret.line();
+        var column = caret.column() + direction;
+        if (column < 0) {
+            var previous = folds.previousShown(line);
+            if (previous < 0) {
+                return;
+            }
+            moveCaret(new Pos(previous, document.line(previous).length()), select);
+            return;
+        }
+        if (column > document.line(line).length()) {
+            var next = folds.nextShown(line);
+            if (next >= document.lineCount()) {
+                return;
+            }
+            moveCaret(new Pos(next, 0), select);
+            return;
+        }
+        moveCaret(new Pos(line, column), select);
+    }
+
+    private void moveVertical(int lines, boolean select) {
+        if (preferredVisualColumn < 0) {
+            preferredVisualColumn = visualColumn(document.line(caret.line()), caret.column());
+        }
+        var row = Math.max(0, Math.min(folds.rowCount() - 1, folds.rowOf(caret.line()) + lines));
+        var target = folds.lineAtRow(row);
+        var column = columnForVisual(document.line(target), preferredVisualColumn);
+        moveCaret(new Pos(target, column), select, false);
+    }
+
+    private void movePage(int direction, boolean select) {
+        var lines = Math.max(1, (getVisibleRect().height / lineHeight) - 1);
+        moveVertical(direction * lines, select);
+    }
+
+    private void moveWord(int direction, boolean select) {
+        var line = caret.line();
+        var text = document.line(line);
+        var i = caret.column();
+        if (direction < 0) {
+            if (i == 0) {
+                moveHorizontal(-1, select);
+                return;
+            }
+            while ((i > 0) && Character.isWhitespace(text.charAt(i - 1))) {
+                i--;
+            }
+            if (i > 0) {
+                var word = isWordChar(text.charAt(i - 1));
+                while ((i > 0) && !Character.isWhitespace(text.charAt(i - 1)) && (isWordChar(text.charAt(i - 1)) == word)) {
+                    i--;
+                }
+            }
+        } else {
+            if (i == text.length()) {
+                moveHorizontal(1, select);
+                return;
+            }
+            while ((i < text.length()) && Character.isWhitespace(text.charAt(i))) {
+                i++;
+            }
+            if (i < text.length()) {
+                var word = isWordChar(text.charAt(i));
+                while ((i < text.length()) && !Character.isWhitespace(text.charAt(i)) && (isWordChar(text.charAt(i)) == word)) {
+                    i++;
+                }
+            }
+        }
+        moveCaret(new Pos(line, i), select);
+    }
+
+    private static boolean isWordChar(char c) {
+        return Character.isJavaIdentifierPart(c);
+    }
+
+    /**
+     * Moves to the first non-blank character of the line, or to its start when already there.
+     */
+    private void moveHome(boolean select) {
+        var text = document.line(caret.line());
+        var firstNonBlank = 0;
+        while ((firstNonBlank < text.length()) && Character.isWhitespace(text.charAt(firstNonBlank))) {
+            firstNonBlank++;
+        }
+        var column = (caret.column() == firstNonBlank) ? 0 : firstNonBlank;
+        moveCaret(new Pos(caret.line(), column), select);
+    }
+
+    private void moveEnd(boolean select) {
+        moveCaret(new Pos(caret.line(), document.line(caret.line()).length()), select);
+    }
+
+    private void selectWord(Pos pos) {
+        var text = document.line(pos.line());
+        var start = Math.min(pos.column(), text.length());
+        var end = start;
+        while ((start > 0) && isWordChar(text.charAt(start - 1))) {
+            start--;
+        }
+        while ((end < text.length()) && isWordChar(text.charAt(end))) {
+            end++;
+        }
+        anchor = new Pos(pos.line(), start);
+        moveCaret(new Pos(pos.line(), end), true);
+    }
+
+    private void selectLine(Pos pos) {
+        anchor = new Pos(pos.line(), 0);
+        if (pos.line() < document.lineCount() - 1) {
+            moveCaret(new Pos(pos.line() + 1, 0), true);
+        } else {
+            moveCaret(new Pos(pos.line(), document.line(pos.line()).length()), true);
+        }
+    }
+
+    private void selectAll() {
+        anchor = new Pos(0, 0);
+        moveCaret(document.end(), true);
+    }
+
+    private void replaceSelection(String text) {
+        if (!editable) {
+            return;
+        }
+        moveCaret(document.replace(selectionStart(), selectionEnd(), text, caret), false);
+    }
+
+    private void backspace() {
+        if (!editable) {
+            return;
+        }
+        if (hasSelection()) {
+            replaceSelection("");
+            return;
+        }
+        if ((caret.line() == 0) && (caret.column() == 0)) {
+            return;
+        }
+        Pos start;
+        if (caret.column() > 0) {
+            start = new Pos(caret.line(), caret.column() - 1);
+        } else {
+            start = new Pos(caret.line() - 1, document.line(caret.line() - 1).length());
+        }
+        moveCaret(document.replace(start, caret, "", caret), false);
+    }
+
+    private void delete() {
+        if (!editable) {
+            return;
+        }
+        if (hasSelection()) {
+            replaceSelection("");
+            return;
+        }
+        Pos end;
+        if (caret.column() < document.line(caret.line()).length()) {
+            end = new Pos(caret.line(), caret.column() + 1);
+        } else if (caret.line() < document.lineCount() - 1) {
+            end = new Pos(caret.line() + 1, 0);
+        } else {
+            return;
+        }
+        moveCaret(document.replace(caret, end, "", caret), false);
+    }
+
+    /**
+     * Breaks the line, keeping its indentation and indenting one more level after an opening bracket.
+     */
+    private void newline() {
+        var text = document.line(caret.line());
+        var indentEnd = 0;
+        while ((indentEnd < text.length()) && (indentEnd < caret.column()) && Character.isWhitespace(text.charAt(indentEnd))) {
+            indentEnd++;
+        }
+        var indent = text.substring(0, indentEnd);
+        var before = text.substring(0, Math.min(caret.column(), text.length())).stripTrailing();
+        var opensBlock = before.endsWith("{") ||
+            before.endsWith("(") ||
+            before.endsWith("[") ||
+            (before.endsWith(":") && highlighter.language().name().equals("Python"));
+        if (opensBlock) {
+            indent += " ".repeat(TAB_SIZE);
+        }
+        replaceSelection("\n" + indent);
+    }
+
+    private void tab() {
+        if (hasSelection() && (selectionStart().line() != selectionEnd().line())) {
+            indentLines(1);
+            return;
+        }
+        var visual = visualColumn(document.line(caret.line()), caret.column());
+        replaceSelection(" ".repeat(TAB_SIZE - (visual % TAB_SIZE)));
+    }
+
+    /**
+     * Indents (direction 1) or unindents (direction -1) the lines of the selection, or the caret's line, as one edit.
+     */
+    private void indentLines(int direction) {
+        if (!editable) {
+            return;
+        }
+        var hadSelection = hasSelection();
+        var firstLine = selectionStart().line();
+        var lastLine = selectionEnd().line();
+        if (hadSelection && (selectionEnd().column() == 0) && (lastLine > firstLine)) {
+            lastLine--;
+        }
+        var oldCaretLine = document.line(caret.line());
+        var text = new StringBuilder();
+        for (var line = firstLine; line <= lastLine; line++) {
+            if (line > firstLine) {
+                text.append('\n');
+            }
+            text.append(indented(document.line(line), direction));
+        }
+        var end = new Pos(lastLine, document.line(lastLine).length());
+        var newEnd = document.replace(new Pos(firstLine, 0), end, text.toString(), caret);
+        if (hadSelection) {
+            anchor = new Pos(firstLine, 0);
+            moveCaret(newEnd, true);
+        } else {
+            var shift = document.line(caret.line()).length() - oldCaretLine.length();
+            moveCaret(new Pos(caret.line(), Math.max(0, caret.column() + shift)), false);
+        }
+    }
+
+    private static String indented(String line, int direction) {
+        if (direction > 0) {
+            return " ".repeat(TAB_SIZE) + line;
+        }
+        if (line.startsWith("\t")) {
+            return line.substring(1);
+        }
+        var spaces = 0;
+        while ((spaces < TAB_SIZE) && (spaces < line.length()) && (line.charAt(spaces) == ' ')) {
+            spaces++;
+        }
+        return line.substring(spaces);
+    }
+
+    /**
+     * The selected text, else the name at the caret, else null: what Evaluate Expression starts from.
+     */
+    String selectedTextOrWord() {
+        if (hasSelection()) {
+            return document.text(selectionStart(), selectionEnd());
+        }
+        var word = highlighter.nameAt(caret);
+        return (word == null) ? null : word.text();
+    }
+
+    /**
+     * Copies the selection, or the caret's whole line when nothing is selected; cutting removes it too.
+     */
+    private void copy(boolean cut) {
+        var clipboard = Toolkit.getDefaultToolkit().getSystemClipboard();
+        if (hasSelection()) {
+            clipboard.setContents(new StringSelection(document.text(selectionStart(), selectionEnd())), null);
+            if (cut) {
+                replaceSelection("");
+            }
+            return;
+        }
+        var line = caret.line();
+        clipboard.setContents(new StringSelection(document.line(line) + "\n"), null);
+        if (!cut || !editable) {
+            return;
+        }
+        Pos start;
+        Pos end;
+        if (line < document.lineCount() - 1) {
+            start = new Pos(line, 0);
+            end = new Pos(line + 1, 0);
+        } else if (line > 0) {
+            start = new Pos(line - 1, document.line(line - 1).length());
+            end = new Pos(line, document.line(line).length());
+        } else {
+            start = new Pos(0, 0);
+            end = new Pos(0, document.line(0).length());
+        }
+        moveCaret(document.replace(start, end, "", caret), false);
+    }
+
+    private void paste() {
+        try {
+            var text = (String) Toolkit.getDefaultToolkit().getSystemClipboard().getData(DataFlavor.stringFlavor);
+            replaceSelection(text);
+        } catch (UnsupportedFlavorException | IOException | IllegalStateException _) {
+            Toolkit.getDefaultToolkit().beep();
+        }
+    }
+
+    private void undo() {
+        if (!editable) {
+            return;
+        }
+        var pos = document.undo();
+        if (pos != null) {
+            moveCaret(pos, false);
+        }
+    }
+
+    private void redo() {
+        if (!editable) {
+            return;
+        }
+        var pos = document.redo();
+        if (pos != null) {
+            moveCaret(pos, false);
+        }
+    }
+
+    private void installKeyBindings() {
+        bind(IdeAction.LEFT, () -> moveHorizontal(-1, false));
+        bind(IdeAction.LEFT_SELECTING, () -> moveHorizontal(-1, true));
+        bind(IdeAction.RIGHT, () -> moveHorizontal(1, false));
+        bind(IdeAction.RIGHT_SELECTING, () -> moveHorizontal(1, true));
+        bind(IdeAction.WORD_LEFT, () -> moveWord(-1, false));
+        bind(IdeAction.WORD_LEFT_SELECTING, () -> moveWord(-1, true));
+        bind(IdeAction.WORD_RIGHT, () -> moveWord(1, false));
+        bind(IdeAction.WORD_RIGHT_SELECTING, () -> moveWord(1, true));
+        bind(IdeAction.UP, () -> moveVertical(-1, false));
+        bind(IdeAction.UP_SELECTING, () -> moveVertical(-1, true));
+        bind(IdeAction.DOWN, () -> moveVertical(1, false));
+        bind(IdeAction.DOWN_SELECTING, () -> moveVertical(1, true));
+        bind(IdeAction.PAGE_UP, () -> movePage(-1, false));
+        bind(IdeAction.PAGE_UP_SELECTING, () -> movePage(-1, true));
+        bind(IdeAction.PAGE_DOWN, () -> movePage(1, false));
+        bind(IdeAction.PAGE_DOWN_SELECTING, () -> movePage(1, true));
+        bind(IdeAction.LINE_START, () -> moveHome(false));
+        bind(IdeAction.LINE_START_SELECTING, () -> moveHome(true));
+        bind(IdeAction.LINE_END, () -> moveEnd(false));
+        bind(IdeAction.LINE_END_SELECTING, () -> moveEnd(true));
+        bind(IdeAction.DOCUMENT_START, () -> moveCaret(new Pos(0, 0), false));
+        bind(IdeAction.DOCUMENT_START_SELECTING, () -> moveCaret(new Pos(0, 0), true));
+        bind(IdeAction.DOCUMENT_END, () -> moveCaret(document.end(), false));
+        bind(IdeAction.DOCUMENT_END_SELECTING, () -> moveCaret(document.end(), true));
+        bind(IdeAction.BACKSPACE, this::backspace);
+        bind(IdeAction.DELETE, this::delete);
+        bind(IdeAction.NEW_LINE, this::newline);
+        bind(IdeAction.INDENT, this::tab);
+        bind(IdeAction.UNINDENT, () -> indentLines(-1));
+        bind(IdeAction.SELECT_ALL, this::selectAll);
+        bind(IdeAction.COPY, () -> copy(false));
+        bind(IdeAction.CUT, () -> copy(true));
+        bind(IdeAction.PASTE, this::paste);
+        bind(IdeAction.UNDO, this::undo);
+        bind(IdeAction.REDO, this::redo);
+        bind(IdeAction.TOGGLE_LINE_COMMENT, this::toggleLineComment);
+        bind(IdeAction.MATCHING_BRACKET, this::goToMatchingBracket);
+        bind(IdeAction.FOLD, this::foldAtCaret);
+        bind(IdeAction.UNFOLD, this::unfoldAtCaret);
+        bind(IdeAction.FOLD_ALL, this::foldAll);
+        bind(IdeAction.UNFOLD_ALL, this::unfoldAll);
+        bind(IdeAction.NEXT_PROBLEM, this::goToNextProblem);
+        bind(IdeAction.PREVIOUS_PROBLEM, this::goToPreviousProblem);
+        bind(IdeAction.COMPLETE, () -> host.complete(this, true));
+        bind(IdeAction.SHOW_CONTEXT_MENU, this::contextMenuAtCaret);
+        bind(IdeAction.SHOW_CONTEXT_ACTIONS, () -> host.showContextActions(this));
+        Keymap.follow(this, this::applyKeymap);
+    }
+
+    private void bind(IdeAction action, Runnable run) {
+        getActionMap().put(action.id(), new AbstractAction() {
+            @Override
+            public void actionPerformed(ActionEvent event) {
+                run.run();
+            }
+        });
+        boundActions.add(action);
+    }
+
+    /**
+     * Binds the editor's actions to their keys in the keymap in use.
+     */
+    private void applyKeymap() {
+        var inputs = getInputMap(WHEN_FOCUSED);
+        inputs.clear();
+        for (var action : boundActions) {
+            for (var key : Keymap.current().keys(action)) {
+                inputs.put(key, action.id());
+            }
+        }
+    }
+
+    private void installListeners() {
+        addKeyListener(new KeyAdapter() {
+            @Override
+            public void keyTyped(KeyEvent event) {
+                var c = event.getKeyChar();
+                var modifiers = event.getModifiersEx();
+                var command = ((modifiers & InputEvent.META_DOWN_MASK) != 0) ||
+                    (((modifiers & InputEvent.CTRL_DOWN_MASK) != 0) && ((modifiers & InputEvent.ALT_DOWN_MASK) == 0));
+                if ((c == KeyEvent.CHAR_UNDEFINED) || (c < ' ') || (c == 0x7F) || command) {
+                    return;
+                }
+                if ((c == ')') && stepsOverParenthesis()) {
+                    completedParenthesis = null;
+                    moveCaret(new Pos(caret.line(), caret.column() + 1), false);
+                    return;
+                }
+                replaceSelection(String.valueOf(c));
+                if ((c == '.') && editable) {
+                    host.complete(CodeEditor.this, false);
+                }
+            }
+
+
+            @Override
+            public void keyPressed(KeyEvent event) {
+                if (completionKey(event)) {
+                    event.consume();
+                    return;
+                }
+                if (isMenuKey(event) && (lastMouse != null)) {
+                    updateLink(lastMouse, true);
+                }
+            }
+
+            @Override
+            public void keyReleased(KeyEvent event) {
+                if (isMenuKey(event)) {
+                    clearLink();
+                }
+            }
+        });
+        var mouse = new MouseAdapter() {
+            @Override
+            public void mousePressed(MouseEvent event) {
+                requestFocusInWindow();
+                if (event.isPopupTrigger()) {
+                    contextMenu(event.getPoint());
+                    return;
+                }
+                if (!SwingUtilities.isLeftMouseButton(event)) {
+                    return;
+                }
+                var bulbAt = bulbBounds();
+                if ((bulbAt != null) && bulbAt.contains(event.getPoint())) {
+                    showContextActions();
+                    return;
+                }
+                var pos = posAt(event.getPoint());
+                if (folds.isFolded(pos.line()) && placeholder(pos.line(), document.line(pos.line())).contains(event.getPoint())) {
+                    folds.unfold(pos.line());
+                    foldsChanged();
+                    return;
+                }
+                if (isNavigationGesture(event)) {
+                    updateLink(event.getPoint(), true);
+                    if (link != null) {
+                        var target = new Pos(link.line(), link.start());
+                        moveCaret(pos, false);
+                        clearLink();
+                        host.navigate(CodeEditor.this, target, event.getPoint());
+                        return;
+                    }
+                }
+                switch (event.getClickCount()) {
+                    case 2 -> selectWord(pos);
+                    case 3 -> selectLine(pos);
+                    default -> moveCaret(pos, event.isShiftDown());
+                }
+            }
+
+            /**
+             * Windows asks for a context menu when the button is let go, macOS and Linux when it is pressed.
+             */
+            @Override
+            public void mouseReleased(MouseEvent event) {
+                if (event.isPopupTrigger()) {
+                    contextMenu(event.getPoint());
+                }
+            }
+
+            @Override
+            public void mouseDragged(MouseEvent event) {
+                if (SwingUtilities.isLeftMouseButton(event)) {
+                    moveCaret(posAt(event.getPoint()), true);
+                }
+            }
+
+            @Override
+            public void mouseMoved(MouseEvent event) {
+                lastMouse = event.getPoint();
+                updateLink(event.getPoint(), isNavigationGesture(event));
+            }
+
+            @Override
+            public void mouseExited(MouseEvent event) {
+                lastMouse = null;
+                clearLink();
+            }
+        };
+        addMouseListener(mouse);
+        addMouseMotionListener(mouse);
+        addFocusListener(new FocusAdapter() {
+            @Override
+            public void focusGained(FocusEvent event) {
+                caretOn = true;
+                caretTimer.restart();
+                repaintCaret();
+            }
+
+            @Override
+            public void focusLost(FocusEvent event) {
+                caretTimer.stop();
+                hideCompletions();
+                clearLink();
+                repaintCaret();
+            }
+        });
+    }
+
+    /**
+     * Puts the caret where the mouse asked for a context menu, unless that is inside the selection, which is kept as
+     * IntelliJ keeps it, and has the host show the menu there.
+     */
+    private void contextMenu(Point point) {
+        var pos = posAt(point);
+        if (!hasSelection() || pos.isBefore(selectionStart()) || selectionEnd().isBefore(pos)) {
+            moveCaret(pos, false);
+        }
+        clearLink();
+        host.showContextMenu(this, point);
+    }
+
+    /**
+     * Shows the context menu for the context menu key, just below the caret.
+     */
+    private void contextMenuAtCaret() {
+        var point = pointAt(caret);
+        point.translate(0, lineHeight / 2);
+        host.showContextMenu(this, point);
+    }
+
+    private static boolean isNavigationGesture(MouseEvent event) {
+        return (event.getModifiersEx() & MENU_MASK) != 0;
+    }
+
+    private static boolean isMenuKey(KeyEvent event) {
+        var code = event.getKeyCode();
+        if (MENU_MASK == InputEvent.META_DOWN_MASK) {
+            return code == KeyEvent.VK_META;
+        }
+        return code == KeyEvent.VK_CONTROL;
+    }
+
+    /**
+     * Underlines the name under the mouse while Ctrl (Cmd on macOS) is held, if it can be navigated to.
+     */
+    private void updateLink(Point point, boolean active) {
+        Link newLink = null;
+        if (active) {
+            var pos = charAt(point);
+            var word = (pos == null) ? null : highlighter.nameAt(pos);
+            if ((word != null) && host.canNavigate(this, new Pos(word.line(), word.start()))) {
+                newLink = new Link(word.line(), word.start(), word.end());
+            }
+        }
+        if (Objects.equals(newLink, link)) {
+            return;
+        }
+        link = newLink;
+        setCursor(Cursor.getPredefinedCursor((link != null) ? Cursor.HAND_CURSOR : Cursor.TEXT_CURSOR));
+        repaint();
+    }
+
+    private void clearLink() {
+        updateLink(null, false);
+    }
+
+    @Override
+    public Dimension getPreferredSize() {
+        var width = (int) Math.ceil(LEFT_PADDING + ((maxVisualColumns + EXTRA_COLUMNS) * advance));
+        var height = (folds.rowCount() + EXTRA_LINES) * lineHeight;
+        return new Dimension(width, height);
+    }
+
+    @Override
+    public Dimension getPreferredScrollableViewportSize() {
+        return getPreferredSize();
+    }
+
+    @Override
+    public int getScrollableUnitIncrement(Rectangle visibleRect, int orientation, int direction) {
+        if (orientation == SwingConstants.VERTICAL) {
+            return lineHeight;
+        }
+        return Math.max(1, Math.round(advance * 4));
+    }
+
+    @Override
+    public int getScrollableBlockIncrement(Rectangle visibleRect, int orientation, int direction) {
+        if (orientation == SwingConstants.VERTICAL) {
+            return Math.max(lineHeight, visibleRect.height - lineHeight);
+        }
+        return Math.max(1, visibleRect.width - Math.round(advance * 8));
+    }
+
+    @Override
+    public boolean getScrollableTracksViewportWidth() {
+        return (getParent() instanceof JViewport viewport) && (viewport.getWidth() > getPreferredSize().width);
+    }
+
+    @Override
+    public boolean getScrollableTracksViewportHeight() {
+        return (getParent() instanceof JViewport viewport) && (viewport.getHeight() > getPreferredSize().height);
+    }
+}

@@ -1,0 +1,39 @@
+// decaf4j: compiles one project of the build and reports the classpath to run its classes with, for the IDE.
+// Run as an init script with -Ddecaf4j.project=<project folder> -Ddecaf4j.sourceSet=<main or test>
+// -Ddecaf4j.output=<file>. The project in that folder gets a task, decaf4jClasspath, that builds the source set's
+// classes and the projects they use, then writes the source set's runtime classpath to the file, one entry per line; a
+// problem is written as one line starting with "!". Only APIs that exist from Gradle 4.0 to 9.x are used.
+import org.gradle.util.GradleVersion
+
+def target = new File(System.getProperty('decaf4j.project')).canonicalFile
+def sourceSetName = System.getProperty('decaf4j.sourceSet')
+def output = new File(System.getProperty('decaf4j.output'))
+
+allprojects { project ->
+    if (project.projectDir.canonicalFile != target) {
+        return
+    }
+    def sourceSet = {
+        def sourceSets = project.extensions.findByName('sourceSets')
+        sourceSets == null ? null : sourceSets.findByName(sourceSetName)
+    }
+    def configure = { task ->
+        // Depending on the classpath builds what is on it: the source set's classes and the projects it uses.
+        task.dependsOn { sourceSet() == null ? [] : sourceSet().runtimeClasspath }
+        task.doLast {
+            output.parentFile.mkdirs()
+            output.withWriter('UTF-8') { writer ->
+                if (sourceSet() == null) {
+                    writer.write("!Gradle project ${project.path} has no ${sourceSetName} source set\n")
+                } else {
+                    sourceSet().runtimeClasspath.files.each { writer.write(it.absolutePath + '\n') }
+                }
+            }
+        }
+    }
+    if (GradleVersion.current() >= GradleVersion.version('4.9')) {
+        project.tasks.register('decaf4jClasspath', configure)
+    } else {
+        configure(project.task('decaf4jClasspath'))
+    }
+}

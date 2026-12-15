@@ -1,0 +1,5 @@
+# The JDK that build.sh downloads and uses: a JDK 28 early-access build from https://jdk.java.net/28.
+# One line per platform: platform, URL, SHA-256. Run ./update-jdk.sh to move to the newest build.
+linux-aarch64 https://download.java.net/java/early_access/jdk28/27/GPL/openjdk-28-ea+27_linux-aarch64_bin.tar.gz 62a878d0bebddab0c58ccc1f37971b39668e628651ca39b62b844655ff450eb2
+linux-x64 https://download.java.net/java/early_access/jdk28/27/GPL/openjdk-28-ea+27_linux-x64_bin.tar.gz f3b49503e055cc9607ea0204ddf822a0f83a3c552b253c0bb2250d42239217c3
+macos-aarch64 https://download.java.net/java/early_access/jdk28/27/GPL/openjdk-28-ea+27_macos-aarch64_bin.tar.gz 3374996ff9bf1d239b806e4c4ffd7a1b6806b1aeaeb5428b556d5691911a5bc1

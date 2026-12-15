@@ -1,0 +1,9 @@
+# group:artifact:version[:classifier] — fetched from Maven Central into lib/ by run.sh
+com.formdev:flatlaf:3.8
+com.formdev:flatlaf-fonts-roboto:2.137
+com.formdev:flatlaf-fonts-roboto-mono:3.000
+com.google.guava:guava:33.8.0-jre
+com.google.guava:failureaccess:1.0.3
+com.github.ben-manes.caffeine:caffeine:3.3.1
+com.formdev:flatlaf-extras:3.8
+com.github.weisj:jsvg:2.2.0
