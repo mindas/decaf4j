@@ -37,6 +37,13 @@ public enum Work {
         "Reads the git status again whenever the repository changes, for the file colours and the Changes view. Off, it"
             + " is read when a file is saved and after git commands."
     ),
+    WORKTREE_COUNTS(
+        "worktreeCounts",
+        "Worktree counts",
+        "Counts each worktree's commits and changed files again every few seconds while the Worktrees tool window shows,"
+            + " and when the window comes to the front. Off, they are counted when the tool window opens and after its"
+            + " commands."
+    ),
     GIT("git", "Git commands", null),
     BUILD_IMPORT(
         "buildImport",

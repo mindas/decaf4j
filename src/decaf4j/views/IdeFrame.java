@@ -426,7 +426,7 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
                 // Files may have been changed or committed elsewhere while the window was in the background.
                 git.refresh();
                 checkDisk();
-                worktreesPanel.refresh();
+                worktreesPanel.windowActivated();
             }
 
             @Override
@@ -4000,6 +4000,7 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         var settings = project.settings();
         java.useSignatures(settings.runs(Work.JAVA_SIGNATURES, ideSettings));
         git.watchRepository(settings.runs(Work.GIT_STATUS, ideSettings));
+        worktreesPanel.countAutomatically(settings.runs(Work.WORKTREE_COUNTS, ideSettings));
         build.importAutomatically(settings.runs(Work.BUILD_IMPORT, ideSettings));
         var analysing = settings.runs(Work.JAVA_ANALYSIS, ideSettings);
         var marking = settings.runs(Work.IMPLEMENTATION_MARKERS, ideSettings);
@@ -4100,8 +4101,12 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
      * Git › Show Worktrees: shows the repository's worktrees, read again.
      */
     void showWorktrees() {
+        // A panel that comes into view reads them itself.
+        var showing = worktreesPanel.isShowing();
         showBottom(WORKTREES_CARD);
-        worktreesPanel.refresh();
+        if (showing) {
+            worktreesPanel.refresh();
+        }
         worktreesPanel.requestFocusInWindow();
     }
 

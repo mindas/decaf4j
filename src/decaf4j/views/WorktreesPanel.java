@@ -5,12 +5,14 @@ import decaf4j.git.ChangedFile;
 import decaf4j.git.GitException;
 import decaf4j.git.Repository;
 import decaf4j.git.Worktree;
+import decaf4j.models.Work;
 import decaf4j.models.Worktrees;
 import decaf4j.terminal.Activity;
 import decaf4j.terminal.History;
 import java.awt.BorderLayout;
 import java.awt.Component;
 import java.awt.FlowLayout;
+import java.awt.event.HierarchyEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.io.IOException;
@@ -21,6 +23,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
 import javax.swing.BorderFactory;
@@ -65,6 +68,24 @@ final class WorktreesPanel extends JPanel {
      * How often the worktrees are listed and counted again while the panel shows.
      */
     private static final int COUNT_MS = 5000;
+
+    /**
+     * A worktree whose status takes longer than this to read has its index refreshed (see {@link Repository#refreshIndex}),
+     * so the next status need not read its files again.
+     */
+    private static final long SLOW_STATUS_NANOS = Duration.ofMillis(250).toNanos();
+
+    /**
+     * How long after refreshing a worktree's index it may be refreshed again, when its status is still slow to read: the
+     * refresh takes the index's lock, which an agent committing at that moment would find taken, so it is not done at
+     * every count of a worktree whose status is slow for other reasons.
+     */
+    private static final long INDEX_REFRESH_GAP_NANOS = Duration.ofMinutes(2).toNanos();
+
+    /**
+     * When each worktree's index was last refreshed, by {@link System#nanoTime}, in every window.
+     */
+    private static final Map<Path, Long> INDEX_REFRESHED = new ConcurrentHashMap<>();
 
     /**
      * A worktree as its row shows it: git's view of it, what decaf4j keeps for it (null when nothing), and the branch it
@@ -127,6 +148,12 @@ final class WorktreesPanel extends JPanel {
     private Worktrees kept = Worktrees.EMPTY;
 
     /**
+     * Whether the worktrees are counted again by the timer and when the window comes to the front (Worktree counts, a
+     * kind of background work).
+     */
+    private boolean countAutomatically = true;
+
+    /**
      * A panel whose terminals, in this window, are {@code terminals}'s tabs.
      */
     WorktreesPanel(IdeFrame frame, GitActions actions, TerminalPanel terminals) {
@@ -185,6 +212,12 @@ final class WorktreesPanel extends JPanel {
         empty.setText("<html><center>Only the main worktree so far.<br>New Worktree makes a folder with a branch of its own,"
             + " and runs an agent such as <code>claude</code> there, or a shell.</center></html>");
         add(empty, BorderLayout.SOUTH);
+        // Hidden, the panel lists the worktrees without counting them, as nothing shows the counts; shown, it counts them.
+        addHierarchyListener(event -> {
+            if (((event.getChangeFlags() & HierarchyEvent.SHOWING_CHANGED) != 0) && isShowing()) {
+                refresh();
+            }
+        });
         states.start();
     }
 
@@ -196,9 +229,25 @@ final class WorktreesPanel extends JPanel {
     }
 
     private void refreshWhileShowing() {
-        if (isShowing()) {
+        if (countAutomatically && isShowing()) {
             refresh();
         }
+    }
+
+    /**
+     * Counts the worktrees again by the timer and when the window comes to the front, or stops doing so; off, they are
+     * counted only when the panel is shown and after its commands.
+     */
+    void countAutomatically(boolean on) {
+        countAutomatically = on;
+    }
+
+    /**
+     * The window came to the front, after worktrees may have been made, removed or changed elsewhere: lists them again,
+     * and counts them while the panel shows, unless counting by itself is off.
+     */
+    void windowActivated() {
+        refresh(null, countAutomatically && isShowing());
     }
 
     private void repaintRows() {
@@ -276,21 +325,29 @@ final class WorktreesPanel extends JPanel {
     }
 
     /**
-     * Lists the worktrees and counts their changes again, off the event dispatch thread.
+     * Lists the worktrees again, off the event dispatch thread, and counts their changes while the panel shows; hidden,
+     * the counts are left as they were, to be read again when it is shown.
      */
     void refresh() {
         refresh(null);
     }
 
     private void refresh(Path select) {
+        refresh(select, isShowing());
+    }
+
+    private void refresh(Path select, boolean counting) {
         if ((project == null) || (actions.controller().repository() == null)) {
             return;
         }
-        actions.controller().read(this, WorktreesPanel::read, reading -> {
+        var work = counting ? Work.WORKTREE_COUNTS : Work.GIT;
+        actions.controller().read(this, work, repo -> read(repo, counting), reading -> {
             repository = reading.repository();
             kept = reading.kept();
-            counts.clear();
-            counts.putAll(reading.counts());
+            if (counting) {
+                counts.clear();
+                counts.putAll(reading.counts());
+            }
             var chosen = (select != null) ? select : selectedFolder();
             table.setRows(reading.rows());
             empty.setVisible(reading.rows().size() <= 1);
@@ -323,6 +380,14 @@ final class WorktreesPanel extends JPanel {
      * Reads a repository's worktrees, what decaf4j keeps for them and their counts, off the event dispatch thread.
      */
     static Reading read(Repository repo) throws GitException {
+        return read(repo, true);
+    }
+
+    /**
+     * Reads a repository's worktrees and what decaf4j keeps for them, with their counts only when {@code counting}
+     * (else none), off the event dispatch thread.
+     */
+    private static Reading read(Repository repo, boolean counting) throws GitException {
         var listed = repo.worktrees().stream().filter(each -> !each.bare()).toList();
         if (listed.isEmpty()) {
             return new Reading(repo.workTree(), List.of(), Worktrees.EMPTY, Map.of());
@@ -336,7 +401,9 @@ final class WorktreesPanel extends JPanel {
             var entry = kept.entry(each.path());
             var row = new Row(each, entry, baseOf(each, entry, main));
             rows.add(row);
-            found.put(row.folder(), countOf(repo, row));
+            if (counting) {
+                found.put(row.folder(), countOf(repo, row));
+            }
         }
         return new Reading(root, rows, kept, found);
     }
@@ -362,10 +429,28 @@ final class WorktreesPanel extends JPanel {
         try {
             var worktree = repo.at(row.folder());
             var commits = row.base().isBlank() ? 0 : worktree.commitsBetween(row.base(), "HEAD");
-            return new Counts(commits, worktree.status().files().size(), null);
+            var started = System.nanoTime();
+            var uncommitted = worktree.status(false).files().size();
+            if ((System.nanoTime() - started > SLOW_STATUS_NANOS) && mayRefreshIndex(row.folder())) {
+                worktree.refreshIndex();
+            }
+            return new Counts(commits, uncommitted, null);
         } catch (GitException | RuntimeException e) {
             return new Counts(0, 0, e.getMessage());
         }
+    }
+
+    /**
+     * Whether the index of the worktree in {@code folder} may be refreshed now, noting that it is when it may.
+     */
+    private static boolean mayRefreshIndex(Path folder) {
+        var now = System.nanoTime();
+        var last = INDEX_REFRESHED.get(folder);
+        if ((last != null) && (now - last < INDEX_REFRESH_GAP_NANOS)) {
+            return false;
+        }
+        INDEX_REFRESHED.put(folder, now);
+        return true;
     }
 
     /**

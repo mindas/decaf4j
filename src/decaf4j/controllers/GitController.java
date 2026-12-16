@@ -232,6 +232,14 @@ public final class GitController {
      * read meanwhile. A null {@code reader} gets every result.
      */
     public <T> void read(Object reader, Task<T> task, Consumer<T> done) {
+        read(reader, Work.GIT, task, done);
+    }
+
+    /**
+     * Reads as {@link #read(Object, Task, Consumer)} does, with the CPU git uses counted for {@code work} in the Activity
+     * Monitor rather than for git commands.
+     */
+    public <T> void read(Object reader, Work work, Task<T> task, Consumer<T> done) {
         var current = repository;
         if (current == null) {
             return;
@@ -240,7 +248,8 @@ public final class GitController {
         if (reader != null) {
             latestReads.put(reader, number);
         }
-        CpuUse.virtualThreads("git-read", commands).newThread(() -> {
+        var use = (work == Work.GIT) ? commands : new CpuUse.Use(work.key(), cpu);
+        CpuUse.virtualThreads("git-read", use).newThread(() -> {
             try (var _ = activities.start("Reading from git")) {
                 var result = task.run(current);
                 SwingUtilities.invokeLater(() -> {

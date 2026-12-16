@@ -86,17 +86,33 @@ public value class Repository {
     // ---- reading ------------------------------------------------------------------------------------------------
 
     public Status status() throws GitException {
-        var result = Git.checked(reader.run(
-            dir.workTree(),
-            "status",
-            "--porcelain=v2",
-            "--branch",
-            "-z",
-            "--untracked-files=all",
+        return status(true);
+    }
+
+    /**
+     * The status, with the paths git ignores only when {@code withIgnored}: without them git need not look into ignored
+     * folders, which is quicker when all that is wanted is the changed files.
+     */
+    public Status status(boolean withIgnored) throws GitException {
+        var args = new ArrayList<>(List.of("status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"));
+        if (withIgnored) {
             // An ignored folder is listed once, not each file in it.
-            "--ignored=matching"
-        ));
+            args.add("--ignored=matching");
+        }
+        var result = Git.checked(reader.run(dir.workTree(), args.toArray(String[]::new)));
         return GitOutput.status(result.output(), dir.operation());
+    }
+
+    /**
+     * Brings the index's record of each file's size and times up to date where the file has not changed, taking the
+     * index's lock, as a plain {@code git status} in a terminal does. Reading the status leaves the index as it is (see
+     * the constructor), so a working tree whose files were touched without being changed (by a checkout, a build, a
+     * copy) has git read them all again at every status until something writes the index. It does nothing when the
+     * index is locked by a command running at the same moment, and its exit code, which says whether files have
+     * changed, is not looked at.
+     */
+    public void refreshIndex() throws GitException {
+        git.run(dir.workTree(), "update-index", "-q", "--refresh");
     }
 
     /**
