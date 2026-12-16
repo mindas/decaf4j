@@ -12,18 +12,25 @@ import decaf4j.syntax.Highlighter;
 import decaf4j.syntax.Language;
 import decaf4j.views.ColorScheme.Key;
 import java.awt.BorderLayout;
+import java.awt.CardLayout;
 import java.awt.Color;
+import java.awt.FlowLayout;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.function.Consumer;
 import javax.swing.BorderFactory;
+import javax.swing.ButtonGroup;
 import javax.swing.JComponent;
 import javax.swing.JLayeredPane;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
+import javax.swing.JToggleButton;
+import javax.swing.SwingUtilities;
 
 /**
  * One open file: its document, highlighter and editor, in a scroll pane with the gutter as row header, and above them
@@ -31,6 +38,11 @@ import javax.swing.JScrollPane;
  * file was in on disk when it was last read or saved, to notice when something else changes it. While javac analyses
  * the file, or looks for what implements it, a badge in the editor's top right corner says so, as IntelliJ IDEA's
  * "Analyzing…" does: on a large project it takes seconds before the problems and the gutter's arrows show.
+ *
+ * <p>An HTML or Markdown file's tab has a bar above the editor that switches it between its source and the page it
+ * makes, as IntelliJ IDEA's "Editor Only" and "Preview Only" do: the page is drawn from the document's text, unsaved
+ * edits included, and the editor, with its caret and undo, is only hidden while the page shows. The user's last choice
+ * between the two, in any tab, is what every such tab shows when it is next chosen ({@link #previewPreferred}).
  */
 public final class EditorTab extends JPanel implements SourceFile {
 
@@ -48,6 +60,32 @@ public final class EditorTab extends JPanel implements SourceFile {
      * Where a bar of a tool's goes over the other bars, as the console bar over an SQL file.
      */
     private final JPanel toolBarSlot = new JPanel(new BorderLayout());
+
+    /**
+     * The editor, or for an HTML or Markdown file the editor and its page, one shown at a time.
+     */
+    private final JPanel views = new JPanel(new CardLayout());
+
+    /**
+     * The page an HTML or Markdown file makes, made when first shown; null before, and for other files.
+     */
+    private HtmlPreview preview;
+
+    private boolean previewShown;
+
+    /**
+     * Whether HTML and Markdown files show their page rather than their source: the user's last choice, kept in the IDE
+     * settings, for every window.
+     */
+    private static boolean previewPreferred;
+
+    /**
+     * What is told of the user choosing the editor (false) or the page (true).
+     */
+    private Consumer<Boolean> onChoice = _ -> {
+    };
+    private final JToggleButton editButton = new JToggleButton("Editor");
+    private final JToggleButton previewButton = new JToggleButton("Preview");
     private DiskState diskState;
     private Declarations declarations;
     private int declarationsVersion = -1;
@@ -110,15 +148,150 @@ public final class EditorTab extends JPanel implements SourceFile {
             scrollPane.getRowHeader().setBackground(Theme.color(Key.BACKGROUND));
         });
         Theme.follow(badge, () -> badge.asBadge(Theme.color(Key.BACKGROUND), Theme.color(Key.GUTTER_SEPARATOR)));
-        add(withBadge(scrollPane), BorderLayout.CENTER);
+        views.add(withBadge(scrollPane), EDITOR_CARD);
+        add(views, BorderLayout.CENTER);
         findBar = new FindBar(editor, document);
         var bars = new JPanel(new BorderLayout());
         bars.add(diskBar, BorderLayout.NORTH);
         bars.add(findBar, BorderLayout.SOUTH);
+        var toolBars = new JPanel(new BorderLayout());
+        toolBars.add(toolBarSlot, BorderLayout.CENTER);
+        if (hasPreview()) {
+            toolBars.add(previewBar(), BorderLayout.NORTH);
+            document.addListener((_, _, _) -> {
+                if (previewShown) {
+                    // Once for a burst of edits, such as a reload from disk.
+                    SwingUtilities.invokeLater(this::refreshPreview);
+                }
+            });
+        }
         var top = new JPanel(new BorderLayout());
-        top.add(toolBarSlot, BorderLayout.NORTH);
+        top.add(toolBars, BorderLayout.NORTH);
         top.add(bars, BorderLayout.CENTER);
         add(top, BorderLayout.NORTH);
+    }
+
+    private static final String EDITOR_CARD = "editor";
+    private static final String PREVIEW_CARD = "preview";
+
+    /**
+     * Whether a file is HTML, shown as it is in its tab's preview: an .html or .htm file.
+     */
+    static boolean isHtml(Path file) {
+        var name = file.getFileName().toString().toLowerCase(Locale.ROOT);
+        return name.endsWith(".html") || name.endsWith(".htm");
+    }
+
+    /**
+     * Whether a file is Markdown, turned into HTML for its tab's preview: an .md or .markdown file.
+     */
+    static boolean isMarkdown(Path file) {
+        var name = file.getFileName().toString().toLowerCase(Locale.ROOT);
+        return name.endsWith(".md") || name.endsWith(".markdown");
+    }
+
+    /**
+     * The bar with the Editor and Preview buttons, at the right, as IntelliJ IDEA has them over an editor with a preview.
+     */
+    private JPanel previewBar() {
+        var bar = new JPanel(new FlowLayout(FlowLayout.RIGHT, 2, 2));
+        var group = new ButtonGroup();
+        for (var button : List.of(editButton, previewButton)) {
+            button.putClientProperty("JButton.buttonType", "toolBarButton");
+            button.setFocusable(false);
+            group.add(button);
+            bar.add(button);
+        }
+        Keymap.tooltip(editButton, IdeAction.EDITOR_ONLY, "Edit the source", "");
+        Keymap.tooltip(previewButton, IdeAction.PREVIEW_ONLY, "Show the page as a browser would", "");
+        editButton.setSelected(true);
+        editButton.addActionListener(_ -> choose(false));
+        previewButton.addActionListener(_ -> choose(true));
+        Theme.follow(bar, () -> bar.setBorder(BorderFactory.createMatteBorder(0, 0, 1, 0, Theme.color(Key.GUTTER_SEPARATOR))));
+        return bar;
+    }
+
+    /**
+     * Whether the tab can show its file as a page.
+     */
+    boolean hasPreview() {
+        return isHtml(path) || isMarkdown(path);
+    }
+
+    /**
+     * Whether the tab shows its file as a page rather than its source.
+     */
+    boolean previewShown() {
+        return previewShown;
+    }
+
+    static boolean previewPreferred() {
+        return previewPreferred;
+    }
+
+    static void preferPreview(boolean preview) {
+        previewPreferred = preview;
+    }
+
+    void onChoice(Consumer<Boolean> told) {
+        onChoice = told;
+    }
+
+    /**
+     * Shows the page or the editor as the user chose, and tells of the choice, for other tabs to follow it.
+     */
+    void choose(boolean preview) {
+        if (!hasPreview()) {
+            return;
+        }
+        showPreview(preview);
+        onChoice.accept(preview);
+    }
+
+    /**
+     * Shows the page the file's text makes, or the editor again; nothing for a file that has no preview.
+     */
+    void showPreview(boolean show) {
+        if (!hasPreview() || ((show == previewShown) && (!show || (preview != null)))) {
+            return;
+        }
+        previewShown = show;
+        editButton.setSelected(!show);
+        previewButton.setSelected(show);
+        var cards = (CardLayout) views.getLayout();
+        if (show) {
+            if (preview == null) {
+                preview = new HtmlPreview(path, isMarkdown(path));
+                views.add(preview, PREVIEW_CARD);
+            }
+            refreshPreview();
+            cards.show(views, PREVIEW_CARD);
+            preview.panel().requestFocusInWindow();
+        } else {
+            cards.show(views, EDITOR_CARD);
+            editor.requestFocusInWindow();
+        }
+    }
+
+    private void refreshPreview() {
+        if (previewShown) {
+            preview.show(document.text());
+        }
+    }
+
+    JToggleButton editButton() {
+        return editButton;
+    }
+
+    JToggleButton previewButton() {
+        return previewButton;
+    }
+
+    /**
+     * The page the file makes, or null before it was first shown, for tests.
+     */
+    HtmlPreview preview() {
+        return preview;
     }
 
     /**

@@ -34,7 +34,8 @@ import jdk.incubator.json.JsonValue;
  *     "font": {
  *       "family": "Roboto Mono",
  *       "size": 14
- *     }
+ *     },
+ *     "preview": true
  *   },
  *   "keymap": {
  *     "run.stop": ["ctrl F2", "meta F2"],
@@ -59,6 +60,8 @@ import jdk.incubator.json.JsonValue;
  * {@code "agentsInEditor": false} when agents' terminals open in the Terminal tool window rather than among the editor's
  * tabs.
  * {@code system} holds {@code "confirmExit": false} when decaf4j ends without asking first.
+ * {@code preview} says an HTML or Markdown file opens showing its page rather than its source: the user's last choice
+ * between the two in any such file's tab, which the next file shown takes.
  */
 public value record IdeSettings(String colorScheme,
                                 Map<String, List<String>> keymap,
@@ -68,7 +71,8 @@ public value record IdeSettings(String colorScheme,
                                 ImportStyle importStyle,
                                 boolean reopenTerminals,
                                 boolean agentsInEditor,
-                                boolean confirmExit) {
+                                boolean confirmExit,
+                                boolean preview) {
 
     public static final int VERSION = 1;
 
@@ -85,7 +89,8 @@ public value record IdeSettings(String colorScheme,
         ImportStyle.DEFAULT,
         true,
         true,
-        true
+        true,
+        false
     );
 
     /**
@@ -174,7 +179,8 @@ public value record IdeSettings(String colorScheme,
             importStyle,
             reopenTerminals,
             agentsInEditor,
-            confirmExit
+            confirmExit,
+            preview
         );
     }
 
@@ -188,12 +194,13 @@ public value record IdeSettings(String colorScheme,
             importStyle,
             reopenTerminals,
             agentsInEditor,
-            confirmExit
+            confirmExit,
+            preview
         );
     }
 
     public IdeSettings withInterfaceFont(FontChoice font) {
-        return new IdeSettings(colorScheme, keymap, font, editorFont, javaStyle, importStyle, reopenTerminals, agentsInEditor, confirmExit);
+        return new IdeSettings(colorScheme, keymap, font, editorFont, javaStyle, importStyle, reopenTerminals, agentsInEditor, confirmExit, preview);
     }
 
     public IdeSettings withEditorFont(FontChoice font) {
@@ -206,7 +213,8 @@ public value record IdeSettings(String colorScheme,
             importStyle,
             reopenTerminals,
             agentsInEditor,
-            confirmExit
+            confirmExit,
+            preview
         );
     }
 
@@ -220,7 +228,8 @@ public value record IdeSettings(String colorScheme,
             importStyle,
             reopenTerminals,
             agentsInEditor,
-            confirmExit
+            confirmExit,
+            preview
         );
     }
 
@@ -234,12 +243,13 @@ public value record IdeSettings(String colorScheme,
             style,
             reopenTerminals,
             agentsInEditor,
-            confirmExit
+            confirmExit,
+            preview
         );
     }
 
     public IdeSettings withReopenTerminals(boolean reopen) {
-        return new IdeSettings(colorScheme, keymap, interfaceFont, editorFont, javaStyle, importStyle, reopen, agentsInEditor, confirmExit);
+        return new IdeSettings(colorScheme, keymap, interfaceFont, editorFont, javaStyle, importStyle, reopen, agentsInEditor, confirmExit, preview);
     }
 
     public IdeSettings withAgentsInEditor(boolean inEditor) {
@@ -252,7 +262,8 @@ public value record IdeSettings(String colorScheme,
             importStyle,
             reopenTerminals,
             inEditor,
-            confirmExit
+            confirmExit,
+            preview
         );
     }
 
@@ -266,7 +277,23 @@ public value record IdeSettings(String colorScheme,
             importStyle,
             reopenTerminals,
             agentsInEditor,
-            confirm
+            confirm,
+            preview
+        );
+    }
+
+    public IdeSettings withPreview(boolean showPreview) {
+        return new IdeSettings(
+            colorScheme,
+            keymap,
+            interfaceFont,
+            editorFont,
+            javaStyle,
+            importStyle,
+            reopenTerminals,
+            agentsInEditor,
+            confirmExit,
+            showPreview
         );
     }
 
@@ -276,6 +303,10 @@ public value record IdeSettings(String colorScheme,
         var editor = new LinkedHashMap<String, JsonValue>();
         editor.put("colorScheme", JsonData.text(colorScheme));
         editor.put("font", editorFont.toJson());
+        if (preview) {
+            // Left out while it is the default, the source.
+            editor.put("preview", JsonBoolean.of(true));
+        }
         var keys = new LinkedHashMap<String, JsonValue>();
         for (var entry : keymap.entrySet()) {
             keys.put(entry.getKey(), JsonArray.of(entry.getValue().stream().map(JsonString::of).toList()));
@@ -334,7 +365,8 @@ public value record IdeSettings(String colorScheme,
             ImportStyle.fromJson(JsonData.member(JsonData.member(json, "codeStyle"), "imports")),
             JsonData.bool(JsonData.member(json, "terminal"), "reopenTabs", true),
             JsonData.bool(JsonData.member(json, "terminal"), "agentsInEditor", true),
-            JsonData.bool(JsonData.member(json, "system"), "confirmExit", true)
+            JsonData.bool(JsonData.member(json, "system"), "confirmExit", true),
+            JsonData.bool(editor, "preview", false)
         );
     }
 

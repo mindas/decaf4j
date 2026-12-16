@@ -983,6 +983,7 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
      */
     private EditorTab newTab(Path path, Document document) {
         var tab = new EditorTab(path, document, this);
+        tab.onChoice(this::previewChosen);
         tab.gutter().onToggleBlame(() -> toggleBlame(tab));
         tab.diskBar().setActions(new DiskBar.Actions() {
             @Override
@@ -1579,6 +1580,8 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
     public void show(Location location) {
         var tab = openFile(location.file());
         if (tab != null) {
+            // A place in the file is shown in its source, whatever was chosen for the file.
+            tab.showPreview(false);
             SwingUtilities.invokeLater(() -> tab.editor().showPosition(location.pos(), true));
         }
     }
@@ -2837,7 +2840,15 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         analyze(activeTab());
         var tab = activeTab();
         if (tab != null) {
-            SwingUtilities.invokeLater(() -> tab.editor().requestFocusInWindow());
+            // An HTML or Markdown file shows what the user last chose, in this tab or another.
+            tab.showPreview(EditorTab.previewPreferred());
+            SwingUtilities.invokeLater(() -> {
+                if (tab.previewShown()) {
+                    tab.preview().panel().requestFocusInWindow();
+                } else {
+                    tab.editor().requestFocusInWindow();
+                }
+            });
         }
         var terminal = (tabs.getSelectedComponent() == null) ? null : terminalPanel.viewOf(tabs.getSelectedComponent());
         if ((terminal != null) && !addingQuietly) {
@@ -3154,6 +3165,9 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         folding.add(item(IdeAction.FOLD_ALL, () -> withTab(tab -> tab.editor().foldAll())));
         folding.add(item(IdeAction.UNFOLD_ALL, () -> withTab(tab -> tab.editor().unfoldAll())));
         edit.add(folding);
+        edit.addSeparator();
+        edit.add(item(IdeAction.EDITOR_ONLY, () -> showPreview(false)));
+        edit.add(item(IdeAction.PREVIEW_ONLY, () -> showPreview(true)));
         var navigate = new JMenu("Navigate");
         navigate.add(item(IdeAction.GO_TO_CLASS, this::goToClass));
         navigate.add(item(IdeAction.GO_TO_FILE, this::goToFile));
@@ -4262,6 +4276,34 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         return new Pos(line, offset - starts.get(line));
     }
 
+    /**
+     * Shows the active HTML or Markdown file as a page, or its source again, as its tab's Editor and Preview buttons do.
+     */
+    void showPreview(boolean show) {
+        withTab(tab -> {
+            if (tab.hasPreview()) {
+                tab.choose(show);
+            } else {
+                showMessage(tab.path().getFileName() + " is not an HTML or Markdown file: it has no preview");
+            }
+        });
+    }
+
+    /**
+     * Keeps the user's choice of page or source, which HTML and Markdown files take from now on, in the IDE settings.
+     */
+    private void previewChosen(boolean preview) {
+        if (preview == EditorTab.previewPreferred()) {
+            return;
+        }
+        EditorTab.preferPreview(preview);
+        try {
+            IdeSettings.load().withPreview(preview).save();
+        } catch (IOException e) {
+            showMessage(e.getMessage() + ": the choice of " + (preview ? "preview" : "editor") + " is not kept");
+        }
+    }
+
     private void withTab(Consumer<EditorTab> action) {
         var tab = activeTab();
         if (tab == null) {
@@ -5152,6 +5194,7 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
                 return;
             }
             showExecutionLine(run, tab, frame.line());
+            tab.showPreview(false);
             SwingUtilities.invokeLater(() -> tab.editor().showPosition(new Pos(frame.line() - 1, 0), false));
         }
     }

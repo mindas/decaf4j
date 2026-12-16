@@ -32,6 +32,8 @@ enum IdeAction {
     FIND_USAGES(Scope.MAIN, "edit.findUsages", "Edit", "Find Usages", "alt F7"),
     DATA_FLOW_TO_HERE(Scope.MAIN, "edit.dataFlowToHere", "Edit", "Data Flow to Here"),
     DATA_FLOW_FROM_HERE(Scope.MAIN, "edit.dataFlowFromHere", "Edit", "Data Flow from Here"),
+    EDITOR_ONLY(Scope.MAIN, "edit.editorOnly", "Edit", "Editor Only"),
+    PREVIEW_ONLY(Scope.MAIN, "edit.previewOnly", "Edit", "Preview Only"),
 
     GO_TO_CLASS(Scope.MAIN, "navigate.goToClass", "Navigate", "Go to Class…", "ctrl N"),
     GO_TO_FILE(Scope.MAIN, "navigate.goToFile", "Navigate", "Go to File…", "ctrl shift N"),

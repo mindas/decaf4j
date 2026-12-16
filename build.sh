@@ -20,18 +20,21 @@ check_sha() {
     fi
 }
 
+# The platform, as jdk.txt names it and as OpenJFX's jars name it in their classifier.
+case "$(uname -s)-$(uname -m)" in
+    Linux-x86_64) platform=linux-x64 javafx_platform=linux ;;
+    Linux-aarch64 | Linux-arm64) platform=linux-aarch64 javafx_platform=linux-aarch64 ;;
+    Darwin-arm64) platform=macos-aarch64 javafx_platform=mac-aarch64 ;;
+    Darwin-x86_64) platform=macos-x64 javafx_platform=mac ;;
+    MINGW*-* | MSYS*-* | CYGWIN*-*) platform=windows-x64 javafx_platform=win ;;
+    *) platform=unknown javafx_platform=unknown ;;
+esac
+
 # The JDK: BENCH_JDK if set, else the JDK 28 early-access build pinned in jdk.txt for this platform, downloaded once
 # (checking its SHA-256) into ~/.cache/decaf4j/jdk. ./update-jdk.sh moves the pin to the newest build.
 if [[ -n "${BENCH_JDK:-}" ]]; then
     JDK="$BENCH_JDK"
 else
-    case "$(uname -s)-$(uname -m)" in
-        Linux-x86_64) platform=linux-x64 ;;
-        Linux-aarch64 | Linux-arm64) platform=linux-aarch64 ;;
-        Darwin-arm64) platform=macos-aarch64 ;;
-        Darwin-x86_64) platform=macos-x64 ;;
-        *) platform=unknown ;;
-    esac
     read -r _ jdk_url jdk_sha256 < <(grep "^$platform " jdk.txt || true) || true
     if [[ -z "${jdk_url:-}" ]]; then
         echo "jdk.txt has no JDK for $platform: set BENCH_JDK to a JDK 28 home" >&2
@@ -58,30 +61,45 @@ if [[ ! -x "$JDK/bin/javac" ]]; then
     exit 1
 fi
 
-# Fetch the jars listed in deps.txt from Maven Central, checking each one's SHA-1.
-mkdir -p lib
-grep -v '^#' deps.txt | while IFS=: read -r group artifact version classifier; do
+# Fetch the jars listed in deps.txt from Maven Central, checking each one's SHA-1. A classifier of {platform} is this
+# platform's, as OpenJFX names it. OpenJFX's jars go in lib/javafx, for the module path (JavaFX is only supported as
+# modules), and jars there that deps.txt no longer lists are taken away, so two versions are never on it at once.
+mkdir -p lib/javafx
+wanted=()
+while IFS=: read -r group artifact version classifier; do
+    classifier="${classifier//\{platform\}/$javafx_platform}"
+    dir=lib
+    [[ "$group" == org.openjfx ]] && dir=lib/javafx
     file="$artifact-$version${classifier:+-$classifier}.jar"
-    [[ -f "lib/$file" ]] && continue
+    wanted+=("$dir/$file")
+    [[ -f "$dir/$file" ]] && continue
     url="https://repo1.maven.org/maven2/${group//.//}/$artifact/$version/$file"
     echo "fetching $file"
-    curl -sfo "lib/$file.part" "$url"
-    echo "$(curl -sf "$url.sha1")  lib/$file.part" | check_sha 1
-    mv "lib/$file.part" "lib/$file"
+    curl -sfo "$dir/$file.part" "$url"
+    echo "$(curl -sf "$url.sha1")  $dir/$file.part" | check_sha 1
+    mv "$dir/$file.part" "$dir/$file"
+done < <(grep -v '^#' deps.txt)
+for jar in lib/javafx/*.jar; do
+    [[ -e "$jar" ]] || continue
+    [[ " ${wanted[*]} " == *" $jar "* ]] || rm -f "$jar"
 done
 LIBS="$(ls lib/*.jar | tr '\n' ':')"
 CLASSPATH="$PWD/out:$LIBS"
+# JavaFX, for the HTML and Markdown previews' WebView, embedded in Swing by javafx.swing; its native libraries load
+# from its jars, which needs native access.
+JAVAFX_JARS="$(ls lib/javafx/*.jar | tr '\n' ':')"
+JAVAFX_FLAGS=(--module-path "$PWD/lib/javafx" --add-modules javafx.web,javafx.swing)
 
 # Java 28 with its preview features enabled, so classes run only on JDK 28 with --enable-preview (run.sh and test.sh
 # pass it as JAVA_FLAGS), and with the JDK's JSON API, which is still an incubator module: java warns that it is used
 # each time it starts, until the API leaves incubation.
-JAVAC_FLAGS=(--release 28 --enable-preview --add-modules jdk.incubator.json -Xlint:all,-serial,-preview)
+JAVAC_FLAGS=(--release 28 --enable-preview --add-modules jdk.incubator.json "${JAVAFX_FLAGS[@]}" -Xlint:all,-serial,-preview)
 # javac's own task class is opened to decaf4j, so it can have javac analyse the file being edited and not every file
 # that file needs, which in a large project takes seconds (decaf4j.analysis.JavaAnalyzer). The terminal calls the C
 # library through the JDK's foreign function API to make a pseudo-terminal (decaf4j.terminal.Pty), which needs native
-# access.
+# access, as do JavaFX's native libraries.
 JAVA_FLAGS=(--enable-preview --add-modules jdk.incubator.json --add-exports jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED
-    --enable-native-access=ALL-UNNAMED)
+    "${JAVAFX_FLAGS[@]}" --enable-native-access=ALL-UNNAMED,javafx.graphics,javafx.media,javafx.web)
 
 # Compiling takes seconds, so out/ is rebuilt only when what it is built from changed: every file in src/ and
 # resources/ (by content, so a file put back with an old time still counts), the jars, the JDK, the flags and this
@@ -94,7 +112,7 @@ else
 fi
 fingerprint="$(
     {
-        echo "$JDK" "${JAVAC_FLAGS[*]}" "$LIBS"
+        echo "$JDK" "${JAVAC_FLAGS[*]}" "$LIBS" "$JAVAFX_JARS"
         find build.sh src resources -type f -print0 | LC_ALL=C sort -z | xargs -0 "${sha256[@]}"
     } | "${sha256[@]}"
 )"

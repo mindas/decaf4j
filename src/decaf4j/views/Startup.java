@@ -36,6 +36,7 @@ public final class Startup {
         Theme.setUp(settings, problems);
         Keymap.setUp(settings, problems);
         CodeStyles.setUp(settings);
+        EditorTab.preferPreview(settings.preview());
         return problems;
     }
 }

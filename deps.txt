@@ -1,4 +1,6 @@
-# group:artifact:version[:classifier] — fetched from Maven Central into lib/ by run.sh
+# group:artifact:version[:classifier] — fetched from Maven Central into lib/ by build.sh; a classifier of {platform} is
+# this platform's, as OpenJFX names it (mac-aarch64, mac, linux, linux-aarch64, win). OpenJFX follows the JDK: its
+# newest early-access build for JDK 28, until 28 is released.
 com.formdev:flatlaf:3.8
 com.formdev:flatlaf-fonts-roboto:2.137
 com.formdev:flatlaf-fonts-roboto-mono:3.000
@@ -7,3 +9,10 @@ com.google.guava:failureaccess:1.0.3
 com.github.ben-manes.caffeine:caffeine:3.3.1
 com.formdev:flatlaf-extras:3.8
 com.github.weisj:jsvg:2.2.0
+org.openjfx:javafx-base:28-ea+12:{platform}
+org.openjfx:javafx-graphics:28-ea+12:{platform}
+org.openjfx:javafx-controls:28-ea+12:{platform}
+org.openjfx:javafx-media:28-ea+12:{platform}
+org.openjfx:javafx-web:28-ea+12:{platform}
+org.openjfx:javafx-swing:28-ea+12:{platform}
+org.openjfx:jdk-jsobject:28-ea+12:{platform}

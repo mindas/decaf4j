@@ -39,6 +39,8 @@ each jar carries in its META-INF folder.
     com.github.ben-manes.caffeine:caffeine      Apache License 2.0
     com.github.weisj:jsvg                       MIT License
         Copyright (c) 2021-2024 Jannis Weis
+    org.openjfx:javafx-* and jdk-jsobject       GNU GPL v2 with the Classpath Exception
+        (in lib/javafx, this platform's builds; they draw the HTML and Markdown previews)
 
 decaf4j runs other programs (git, gh, mvn, gradle, sbt, the JDK's tools) and loads the JDBC drivers
 the user chooses; none of them is part of decaf4j.
