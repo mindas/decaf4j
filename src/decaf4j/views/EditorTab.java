@@ -507,6 +507,18 @@ public final class EditorTab extends JPanel implements SourceFile {
     }
 
     /**
+     * Forgets what javac made of the file, taking its underlines and gutter arrows away, as when Java analysis is turned
+     * off.
+     */
+    void clearAnalysis() {
+        analysis = null;
+        analysisVersion = -1;
+        inheritors = null;
+        editor.setSquiggles(List.of());
+        gutter.setInheritance(Map.of());
+    }
+
+    /**
      * How a problem is underlined, or null for a hint, which only Alt+Enter and the light bulb offer.
      */
     static CodeEditor.Severity severity(FileAnalysis.Problem problem) {

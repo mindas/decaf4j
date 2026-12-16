@@ -5,6 +5,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -36,6 +37,10 @@ import jdk.incubator.json.JsonValue;
  *   "inspections": {
  *     "missingBraces": true,
  *     "unusedImport": false
+ *   },
+ *   "background": {
+ *     "gitStatus": false,
+ *     "javaAnalysis": true
  *   }
  * }
  * </pre>
@@ -47,20 +52,23 @@ import jdk.incubator.json.JsonValue;
  * artifacts by their coordinates, resolved with their dependencies unless {@code transitive} is false, and jar files,
  * by paths relative to the project folder when they are inside it. {@code inspections} turns inspections (the analysis
  * layer's {@code Inspection}s, by their ids) on or off for the project; those it leaves out are as they are by default.
+ * {@code background} turns kinds of background work ({@link Work}) on or off for the project, by their keys, whatever
+ * the IDE's settings say; those it leaves out are as the IDE's settings have them.
  */
 public value record ProjectSettings(String jdkHome,
                                     String jdkVersion,
                                     LanguageLevel languageLevel,
                                     List<ProjectLibrary> libraries,
-                                    Map<String, Boolean> inspections) {
+                                    Map<String, Boolean> inspections,
+                                    Map<Work, Boolean> work) {
 
     public static final int VERSION = 1;
 
     public static final String FILE = "project.json";
 
-    public static final ProjectSettings DEFAULT = new ProjectSettings("", "", LanguageLevel.JDK_DEFAULT, List.of(), Map.of());
+    public static final ProjectSettings DEFAULT = new ProjectSettings("", "", LanguageLevel.JDK_DEFAULT, List.of(), Map.of(), Map.of());
 
-    private static final Set<String> OWNED = Set.of("version", "jdk", "languageLevel", "libraries", "inspections");
+    private static final Set<String> OWNED = Set.of("version", "jdk", "languageLevel", "libraries", "inspections", "background");
 
     /**
      * The Java release that code is compiled for. {@link #JDK_DEFAULT} is the JDK's own release; preview features can
@@ -221,13 +229,31 @@ public value record ProjectSettings(String jdkHome,
         languageLevel = (languageLevel == null) ? LanguageLevel.JDK_DEFAULT : languageLevel;
         libraries = List.copyOf(libraries);
         inspections = Collections.unmodifiableMap(new TreeMap<>(inspections));
+        var chosen = new EnumMap<Work, Boolean>(Work.class);
+        for (var entry : work.entrySet()) {
+            if (entry.getKey().switchable()) {
+                chosen.put(entry.getKey(), entry.getValue());
+            }
+        }
+        work = Collections.unmodifiableMap(chosen);
     }
 
     /**
-     * Settings without inspections turned on or off.
+     * Settings without inspections or background work turned on or off.
      */
     public ProjectSettings(String jdkHome, String jdkVersion, LanguageLevel languageLevel, List<ProjectLibrary> libraries) {
-        this(jdkHome, jdkVersion, languageLevel, libraries, Map.of());
+        this(jdkHome, jdkVersion, languageLevel, libraries, Map.of(), Map.of());
+    }
+
+    /**
+     * Settings without background work turned on or off.
+     */
+    public ProjectSettings(String jdkHome,
+                           String jdkVersion,
+                           LanguageLevel languageLevel,
+                           List<ProjectLibrary> libraries,
+                           Map<String, Boolean> inspections) {
+        this(jdkHome, jdkVersion, languageLevel, libraries, inspections, Map.of());
     }
 
     public static Path location(Path project) {
@@ -259,22 +285,45 @@ public value record ProjectSettings(String jdkHome,
     }
 
     public ProjectSettings withJdk(String home, String version) {
-        return new ProjectSettings(home, version, languageLevel, libraries, inspections);
+        return new ProjectSettings(home, version, languageLevel, libraries, inspections, work);
     }
 
     public ProjectSettings withLanguageLevel(LanguageLevel level) {
-        return new ProjectSettings(jdkHome, jdkVersion, level, libraries, inspections);
+        return new ProjectSettings(jdkHome, jdkVersion, level, libraries, inspections, work);
     }
 
     public ProjectSettings withLibraries(List<ProjectLibrary> newLibraries) {
-        return new ProjectSettings(jdkHome, jdkVersion, languageLevel, newLibraries, inspections);
+        return new ProjectSettings(jdkHome, jdkVersion, languageLevel, newLibraries, inspections, work);
     }
 
     /**
      * The same settings turning the inspections on or off as {@code chosen} says, by their ids.
      */
     public ProjectSettings withInspections(Map<String, Boolean> chosen) {
-        return new ProjectSettings(jdkHome, jdkVersion, languageLevel, libraries, chosen);
+        return new ProjectSettings(jdkHome, jdkVersion, languageLevel, libraries, chosen, work);
+    }
+
+    /**
+     * The same settings turning a kind of background work on or off for the project, or, for null, leaving it as the
+     * IDE's settings have it.
+     */
+    public ProjectSettings withWork(Work kind, Boolean on) {
+        var chosen = new EnumMap<Work, Boolean>(Work.class);
+        chosen.putAll(work);
+        if (on == null) {
+            chosen.remove(kind);
+        } else {
+            chosen.put(kind, on);
+        }
+        return new ProjectSettings(jdkHome, jdkVersion, languageLevel, libraries, inspections, chosen);
+    }
+
+    /**
+     * Whether a kind of background work runs in the project: as these settings say, else as the IDE's do.
+     */
+    public boolean runs(Work kind, IdeSettings ide) {
+        var on = work.get(kind);
+        return (on == null) ? ide.runs(kind) : on;
     }
 
     /**
@@ -343,12 +392,20 @@ public value record ProjectSettings(String jdkHome,
             }
             members.put("inspections", JsonData.object(chosen));
         }
+        if (!work.isEmpty()) {
+            var chosen = new LinkedHashMap<String, JsonValue>();
+            for (var entry : work.entrySet()) {
+                chosen.put(entry.getKey().key(), JsonBoolean.of(entry.getValue()));
+            }
+            members.put("background", JsonData.object(chosen));
+        }
         return JsonData.object(members);
     }
 
     /**
      * Settings as a file holds them, each one missing or of another kind read as its default. A library that is
-     * neither a Maven artifact nor a jar is left out, and so is an inspection that is not turned on or off.
+     * neither a Maven artifact nor a jar is left out, and so is an inspection or a kind of background work that is not
+     * turned on or off.
      */
     public static ProjectSettings fromJson(JsonValue json) {
         var jdk = JsonData.member(json, "jdk");
@@ -368,12 +425,20 @@ public value record ProjectSettings(String jdkHome,
                 inspections.put(entry.getKey(), on.asBoolean());
             }
         }
+        var work = new EnumMap<Work, Boolean>(Work.class);
+        for (var entry : JsonData.members(json, "background").entrySet()) {
+            var kind = Work.byKey(entry.getKey());
+            if ((kind != null) && (entry.getValue() instanceof JsonBoolean on)) {
+                work.put(kind, on.asBoolean());
+            }
+        }
         return new ProjectSettings(
             JsonData.string(jdk, "home", ""),
             JsonData.string(jdk, "version", ""),
             LanguageLevel.parse(JsonData.string(json, "languageLevel", "")),
             libraries,
-            inspections
+            inspections,
+            work
         );
     }
 }

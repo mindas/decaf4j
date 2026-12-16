@@ -2,8 +2,10 @@ package decaf4j.controllers;
 
 import decaf4j.models.ProjectFolder;
 import decaf4j.models.ProjectSettings;
+import decaf4j.models.Work;
 import decaf4j.navigation.SourceFile;
 import decaf4j.navigation.SymbolIndex;
+import decaf4j.process.CpuUse;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -28,7 +30,9 @@ public final class ProjectController {
      * Indexes files changed on disk one batch after another, so an older read never lands after a newer one.
      */
     private final Activities activities = new Activities();
-    private final ExecutorService fileIndexer = Executors.newSingleThreadExecutor(Thread.ofVirtual().name("file-indexer").factory());
+    private final CpuUse.Owner cpu = new CpuUse.Owner("");
+    private final CpuUse.Use indexing = new CpuUse.Use(Work.INDEXING.key(), cpu);
+    private final ExecutorService fileIndexer = Executors.newSingleThreadExecutor(CpuUse.threads("file-indexer", indexing));
 
     private final Consumer<String> status;
     private Path root;
@@ -60,14 +64,20 @@ public final class ProjectController {
     public Path open(Path folder) {
         var newRoot = folder.toAbsolutePath().normalize();
         root = newRoot;
+        cpu.rename(String.valueOf(newRoot.getFileName()));
         openSettings(newRoot);
         index.clear();
         var current = generation.incrementAndGet();
         status.accept("Indexing " + newRoot + "…");
-        Thread.ofVirtual().name("project-indexer").start(() -> {
+        CpuUse.start("project-indexer", indexing, () -> {
             try (var _ = activities.start("Indexing " + newRoot.getFileName())) {
                 var started = System.nanoTime();
-                var stats = index.indexProject(newRoot, () -> generation.get() != current, text -> report(current, text));
+                var stats = index.indexProject(
+                    newRoot,
+                    () -> generation.get() != current,
+                    text -> report(current, text),
+                    CpuUse.threads("indexer", indexing)
+                );
                 var millis = (System.nanoTime() - started) / 1_000_000;
                 report(current, "Indexed %,d files, %,d declarations in %,d ms".formatted(stats.files(), stats.symbols(), millis));
             }

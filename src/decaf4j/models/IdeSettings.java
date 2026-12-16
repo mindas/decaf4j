@@ -5,6 +5,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -60,6 +61,8 @@ import jdk.incubator.json.JsonValue;
  * {@code "agentsInEditor": false} when agents' terminals open in the Terminal tool window rather than among the editor's
  * tabs.
  * {@code system} holds {@code "confirmExit": false} when decaf4j ends without asking first.
+ * {@code background} turns kinds of background work ({@link Work}) off in every project, by their keys
+ * ({@code "gitStatus": false}), unless a project's settings turn them on; only the work turned off is written.
  * {@code preview} says an HTML or Markdown file opens showing its page rather than its source: the user's last choice
  * between the two in any such file's tab, which the next file shown takes.
  */
@@ -72,7 +75,8 @@ public value record IdeSettings(String colorScheme,
                                 boolean reopenTerminals,
                                 boolean agentsInEditor,
                                 boolean confirmExit,
-                                boolean preview) {
+                                boolean preview,
+                                Set<Work> workOff) {
 
     public static final int VERSION = 1;
 
@@ -90,7 +94,8 @@ public value record IdeSettings(String colorScheme,
         true,
         true,
         true,
-        false
+        false,
+        Set.of()
     );
 
     /**
@@ -148,6 +153,13 @@ public value record IdeSettings(String colorScheme,
             sorted.put(entry.getKey(), List.copyOf(entry.getValue()));
         }
         keymap = Collections.unmodifiableMap(sorted);
+        var off = EnumSet.noneOf(Work.class);
+        for (var work : workOff) {
+            if (work.switchable()) {
+                off.add(work);
+            }
+        }
+        workOff = Collections.unmodifiableSet(off);
     }
 
     public static Path location() {
@@ -166,7 +178,7 @@ public value record IdeSettings(String colorScheme,
     }
 
     public void save() throws IOException {
-        JsonData.write(location(), toJson(), Set.of("codeStyle", "terminal", "system"));
+        JsonData.write(location(), toJson(), Set.of("codeStyle", "terminal", "system", "background"));
     }
 
     public IdeSettings withColorScheme(String name) {
@@ -180,7 +192,8 @@ public value record IdeSettings(String colorScheme,
             reopenTerminals,
             agentsInEditor,
             confirmExit,
-            preview
+            preview,
+            workOff
         );
     }
 
@@ -195,12 +208,25 @@ public value record IdeSettings(String colorScheme,
             reopenTerminals,
             agentsInEditor,
             confirmExit,
-            preview
+            preview,
+            workOff
         );
     }
 
     public IdeSettings withInterfaceFont(FontChoice font) {
-        return new IdeSettings(colorScheme, keymap, font, editorFont, javaStyle, importStyle, reopenTerminals, agentsInEditor, confirmExit, preview);
+        return new IdeSettings(
+            colorScheme,
+            keymap,
+            font,
+            editorFont,
+            javaStyle,
+            importStyle,
+            reopenTerminals,
+            agentsInEditor,
+            confirmExit,
+            preview,
+            workOff
+        );
     }
 
     public IdeSettings withEditorFont(FontChoice font) {
@@ -214,7 +240,8 @@ public value record IdeSettings(String colorScheme,
             reopenTerminals,
             agentsInEditor,
             confirmExit,
-            preview
+            preview,
+            workOff
         );
     }
 
@@ -229,7 +256,8 @@ public value record IdeSettings(String colorScheme,
             reopenTerminals,
             agentsInEditor,
             confirmExit,
-            preview
+            preview,
+            workOff
         );
     }
 
@@ -244,12 +272,25 @@ public value record IdeSettings(String colorScheme,
             reopenTerminals,
             agentsInEditor,
             confirmExit,
-            preview
+            preview,
+            workOff
         );
     }
 
     public IdeSettings withReopenTerminals(boolean reopen) {
-        return new IdeSettings(colorScheme, keymap, interfaceFont, editorFont, javaStyle, importStyle, reopen, agentsInEditor, confirmExit, preview);
+        return new IdeSettings(
+            colorScheme,
+            keymap,
+            interfaceFont,
+            editorFont,
+            javaStyle,
+            importStyle,
+            reopen,
+            agentsInEditor,
+            confirmExit,
+            preview,
+            workOff
+        );
     }
 
     public IdeSettings withAgentsInEditor(boolean inEditor) {
@@ -263,7 +304,8 @@ public value record IdeSettings(String colorScheme,
             reopenTerminals,
             inEditor,
             confirmExit,
-            preview
+            preview,
+            workOff
         );
     }
 
@@ -278,7 +320,8 @@ public value record IdeSettings(String colorScheme,
             reopenTerminals,
             agentsInEditor,
             confirm,
-            preview
+            preview,
+            workOff
         );
     }
 
@@ -293,7 +336,42 @@ public value record IdeSettings(String colorScheme,
             reopenTerminals,
             agentsInEditor,
             confirmExit,
-            showPreview
+            showPreview,
+            workOff
+        );
+    }
+
+    /**
+     * Whether a kind of background work runs, as far as the IDE's settings say; a project's settings may say otherwise
+     * ({@link ProjectSettings#runs}).
+     */
+    public boolean runs(Work work) {
+        return !workOff.contains(work);
+    }
+
+    /**
+     * The same settings with a kind of background work turned on or off; work that cannot be turned off stays on.
+     */
+    public IdeSettings withWork(Work work, boolean on) {
+        var off = EnumSet.noneOf(Work.class);
+        off.addAll(workOff);
+        if (on) {
+            off.remove(work);
+        } else {
+            off.add(work);
+        }
+        return new IdeSettings(
+            colorScheme,
+            keymap,
+            interfaceFont,
+            editorFont,
+            javaStyle,
+            importStyle,
+            reopenTerminals,
+            agentsInEditor,
+            confirmExit,
+            preview,
+            off
         );
     }
 
@@ -332,6 +410,12 @@ public value record IdeSettings(String colorScheme,
         json.put("terminal", terminalJson.asMap().isEmpty() ? null : terminalJson);
         // Left out when exiting is confirmed, as it is by default.
         json.put("system", confirmExit ? null : JsonData.object(Map.of("confirmExit", JsonBoolean.of(false))));
+        // Only the work turned off, left out when none is.
+        var background = new LinkedHashMap<String, JsonValue>();
+        for (var work : workOff) {
+            background.put(work.key(), JsonBoolean.of(false));
+        }
+        json.put("background", background.isEmpty() ? null : JsonData.object(background));
         return JsonData.object(json);
     }
 
@@ -366,8 +450,23 @@ public value record IdeSettings(String colorScheme,
             JsonData.bool(JsonData.member(json, "terminal"), "reopenTabs", true),
             JsonData.bool(JsonData.member(json, "terminal"), "agentsInEditor", true),
             JsonData.bool(JsonData.member(json, "system"), "confirmExit", true),
-            JsonData.bool(editor, "preview", false)
+            JsonData.bool(editor, "preview", false),
+            workOff(JsonData.members(json, "background"))
         );
+    }
+
+    /**
+     * The work a {@code background} member's members turn off, by the keys they set to false; others are left out.
+     */
+    static Set<Work> workOff(Map<String, JsonValue> background) {
+        var off = EnumSet.noneOf(Work.class);
+        for (var entry : background.entrySet()) {
+            var work = Work.byKey(entry.getKey());
+            if ((work != null) && (entry.getValue() instanceof JsonBoolean on) && !on.asBoolean()) {
+                off.add(work);
+            }
+        }
+        return off;
     }
 
     private static FontChoice withDefaults(FontChoice font, FontChoice defaults) {

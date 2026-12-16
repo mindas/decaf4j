@@ -95,6 +95,10 @@ JAVA_OPTS="-Dsun.java2d.opengl=false" ./run.sh
   BSD checksum tools that newer macOS includes. Pull the latest code.
 - **`jdk.txt has no JDK for macos-x64`.** You're on an Intel Mac. See [Using another JDK](#using-another-jdk).
 - **A download fails halfway.** Run `./run.sh` again. It skips whatever already downloaded and passed its checksum, and downloads the rest again.
+- **decaf4j uses a lot of CPU.** Click **CPU** at the right of the status bar, or choose Window › Activity Monitor. It
+  lists what is using the CPU, such as Java analysis, indexing, git or a terminal's programs, and the project each one
+  works for. Work marked with a box can be turned off for that project there. Right-click it to turn it off in every
+  project. File › Settings › Background Work and File › Project Settings › Background Work also have these switches.
 - **The Dock shows Java's icon.** Start decaf4j with `./run.sh` or `decaf4j.app`, not by running `java` yourself.
 
 ## License

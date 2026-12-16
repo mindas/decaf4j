@@ -4,6 +4,7 @@ import com.formdev.flatlaf.FlatClientProperties;
 import decaf4j.mcp.McpServer;
 import decaf4j.models.IdeSettings;
 import decaf4j.models.Terminals;
+import decaf4j.process.CpuUse;
 import decaf4j.process.Processes;
 import decaf4j.terminal.Activity;
 import decaf4j.terminal.History;
@@ -127,6 +128,11 @@ final class TerminalPanel extends JPanel {
     private final Supplier<Path> folder;
     private final Listener listener;
     private final TerminalView.Host host;
+
+    /**
+     * Whom the terminals' programs work for, in the Activity Monitor: the window's project, renamed when it opens.
+     */
+    private final CpuUse.Owner cpu = new CpuUse.Owner("");
     private final Map<Component, TerminalView> views = new HashMap<>();
     private final Set<TerminalView> kept = new HashSet<>();
     private final Map<TerminalView, Icon> icons = new HashMap<>();
@@ -189,6 +195,11 @@ final class TerminalPanel extends JPanel {
             public boolean isInEditor(TerminalView view) {
                 return TerminalPanel.this.isInEditor(view);
             }
+
+            @Override
+            public CpuUse.Owner cpuOwner() {
+                return cpu;
+            }
         };
         tabs.setTabLayoutPolicy(JTabbedPane.SCROLL_TAB_LAYOUT);
         tabs.putClientProperty(FlatClientProperties.TABBED_PANE_TAB_CLOSABLE, true);
@@ -225,6 +236,13 @@ final class TerminalPanel extends JPanel {
      */
     int tabCount() {
         return tabs.getTabCount();
+    }
+
+    /**
+     * Whom the terminals' programs work for, in the Activity Monitor; the window renames it after its project.
+     */
+    CpuUse.Owner cpuOwner() {
+        return cpu;
     }
 
     /**

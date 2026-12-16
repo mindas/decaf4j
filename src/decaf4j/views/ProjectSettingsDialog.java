@@ -2,12 +2,14 @@ package decaf4j.views;
 
 import decaf4j.analysis.Inspection;
 import decaf4j.buildtools.Jdk;
+import decaf4j.models.IdeSettings;
 import decaf4j.models.Library;
 import decaf4j.models.ProjectSettings.JarLibrary;
 import decaf4j.models.ProjectSettings.LanguageLevel;
 import decaf4j.models.ProjectSettings.MavenLibrary;
 import decaf4j.models.ProjectSettings.ProjectLibrary;
 import decaf4j.models.ProjectSettings;
+import decaf4j.models.Work;
 import java.awt.BorderLayout;
 import java.awt.CardLayout;
 import java.awt.Dimension;
@@ -66,6 +68,7 @@ final class ProjectSettingsDialog extends JDialog {
     private static final String JDK_PAGE = "JDK";
     private static final String LIBRARIES_PAGE = "Libraries";
     static final String INSPECTIONS_PAGE = "Inspections";
+    static final String BACKGROUND_PAGE = "Background Work";
 
     /**
      * The oldest language level offered: the oldest release javac compiles for.
@@ -84,6 +87,17 @@ final class ProjectSettingsDialog extends JDialog {
      * is not there.
      */
     private value record JdkChoice(Jdk jdk, String home, String version, String label) {
+
+        @Override
+        public String toString() {
+            return label;
+        }
+    }
+
+    /**
+     * What to choose for a kind of background work: on or off for the project, or, for null, as the IDE's settings say.
+     */
+    private value record WorkChoice(Boolean on, String label) {
 
         @Override
         public String toString() {
@@ -119,7 +133,8 @@ final class ProjectSettingsDialog extends JDialog {
     private final JLabel status = new JLabel(" ");
     private final Map<Inspection, JCheckBox> inspectionBoxes = new EnumMap<>(Inspection.class);
     private final JTextArea inspectionText = new JTextArea(3, 0);
-    private final JList<String> pages = new JList<>(new String[] {JDK_PAGE, LIBRARIES_PAGE, INSPECTIONS_PAGE});
+    private final Map<Work, JComboBox<WorkChoice>> workBoxes = new EnumMap<>(Work.class);
+    private final JList<String> pages = new JList<>(new String[] {JDK_PAGE, LIBRARIES_PAGE, INSPECTIONS_PAGE, BACKGROUND_PAGE});
     private final CardLayout cards = new CardLayout();
     private final JPanel content = new JPanel(cards);
     private final String buildLabel;
@@ -276,11 +291,16 @@ final class ProjectSettingsDialog extends JDialog {
         }
         var home = (choice == null) ? "" : choice.home();
         var version = (choice == null) ? "" : choice.version();
-        return original
+        var chosen = original
             .withJdk(home, version)
             .withLanguageLevel(selectedLevel())
             .withLibraries(libraries)
             .withInspections(chosenInspections());
+        for (var entry : workBoxes.entrySet()) {
+            var picked = (WorkChoice) entry.getValue().getSelectedItem();
+            chosen = chosen.withWork(entry.getKey(), (picked == null) ? null : picked.on());
+        }
+        return chosen;
     }
 
     /**
@@ -526,6 +546,7 @@ final class ProjectSettingsDialog extends JDialog {
         content.add(jdkPage(), JDK_PAGE);
         content.add(librariesPage(), LIBRARIES_PAGE);
         content.add(inspectionsPage(), INSPECTIONS_PAGE);
+        content.add(backgroundPage(), BACKGROUND_PAGE);
         var pageScroll = new JScrollPane(pages);
         pageScroll.setPreferredSize(new Dimension(140, 0));
 
@@ -701,6 +722,74 @@ final class ProjectSettingsDialog extends JDialog {
         bottom.add(resetRow, BorderLayout.EAST);
         page.add(bottom, BorderLayout.SOUTH);
         return page;
+    }
+
+    /**
+     * The background work the project runs: each kind that can be turned off, on or off for the project or as the IDE's
+     * settings have it, with what it is for.
+     */
+    private JPanel backgroundPage() {
+        IdeSettings ide;
+        try {
+            ide = IdeSettings.load();
+        } catch (IOException | RuntimeException _) {
+            ide = IdeSettings.DEFAULT;
+        }
+        var list = new JPanel(new GridBagLayout());
+        var place = new GridBagConstraints();
+        place.gridx = 0;
+        place.gridy = 0;
+        place.anchor = GridBagConstraints.WEST;
+        place.fill = GridBagConstraints.HORIZONTAL;
+        place.weightx = 1;
+        var intro = new JLabel("Work decaf4j does on its own, which the Activity Monitor (Window › Activity Monitor) shows the CPU of:");
+        intro.setBorder(BorderFactory.createEmptyBorder(0, 0, 8, 0));
+        list.add(intro, place);
+        for (var work : Work.switchables()) {
+            var box = new JComboBox<WorkChoice>();
+            var ideSays = ide.runs(work) ? "on" : "off";
+            box.addItem(new WorkChoice(null, "As in IDE settings (" + ideSays + ")"));
+            box.addItem(new WorkChoice(true, "On"));
+            box.addItem(new WorkChoice(false, "Off"));
+            var on = original.work().get(work);
+            if (on == null) {
+                box.setSelectedIndex(0);
+            } else {
+                box.setSelectedIndex(on ? 1 : 2);
+            }
+            workBoxes.put(work, box);
+            var row = new JPanel(new BorderLayout(12, 0));
+            var name = new JLabel(work.label());
+            name.setFont(name.getFont().deriveFont(Font.BOLD));
+            row.add(name, BorderLayout.WEST);
+            row.add(box, BorderLayout.EAST);
+            place.gridy++;
+            place.insets = new Insets(10, 0, 2, 0);
+            list.add(row, place);
+            var description = new JTextArea(work.description());
+            description.setEditable(false);
+            description.setLineWrap(true);
+            description.setWrapStyleWord(true);
+            description.setOpaque(false);
+            description.setFocusable(false);
+            place.gridy++;
+            place.insets = new Insets(0, 0, 0, 0);
+            list.add(description, place);
+        }
+        place.gridy++;
+        place.weighty = 1;
+        list.add(new JPanel(), place);
+        var page = new JPanel(new BorderLayout());
+        page.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
+        page.add(list, BorderLayout.CENTER);
+        return page;
+    }
+
+    /**
+     * The choice of a kind of background work, for tests.
+     */
+    JComboBox<?> workBox(Work work) {
+        return workBoxes.get(work);
     }
 
     private void describe(Inspection inspection) {

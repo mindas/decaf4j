@@ -49,6 +49,7 @@ import decaf4j.models.Pos;
 import decaf4j.models.ProjectFiles;
 import decaf4j.models.RecentProjects;
 import decaf4j.models.Terminals;
+import decaf4j.models.Work;
 import decaf4j.models.Workspace;
 import decaf4j.navigation.ClassSearch;
 import decaf4j.navigation.LibraryIndex;
@@ -171,6 +172,7 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
     private static final String DATABASE_CARD = "database";
     private static final String TERMINAL_CARD = "terminal";
     private static final String WORKTREES_CARD = "worktrees";
+    private static final String ACTIVITY_CARD = "activity";
     private static final int DATABASE_PANEL_WIDTH = 320;
     private static final int DISK_CHECK_MS = 2000;
 
@@ -327,6 +329,25 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
      */
     private long lastTerminals;
     private final DataFlowView dataFlowView = new DataFlowView(new DataFlowActions());
+    /**
+     * The status bar's share of a processor decaf4j uses; a click shows the Activity Monitor.
+     */
+    private final JLabel cpuLink = new JLabel("CPU");
+    private final ActivityMonitorPanel activityPanel = new ActivityMonitorPanel(new ActivityHost());
+    private final Consumer<ActivityMonitor.Snapshot> cpuListener = this::showCpu;
+
+    /**
+     * The IDE's settings as last read, for which background work runs; read again when they change.
+     */
+    private IdeSettings ideSettings = IdeSettings.DEFAULT;
+
+    /**
+     * Whether the file in the editor is analysed as it changes, and the gutter's arrows down to what implements its
+     * declarations are found: background work the settings may turn off.
+     */
+    private boolean analysisOn = true;
+    private boolean markersOn = true;
+
     private final CardLayout bottomCards = new CardLayout();
     private final JPanel bottom = new JPanel(bottomCards);
 
@@ -452,6 +473,7 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         bottom.add(databaseTool.results(), DATABASE_CARD);
         bottom.add(terminalPanel, TERMINAL_CARD);
         bottom.add(worktreesPanel, WORKTREES_CARD);
+        bottom.add(activityPanel, ACTIVITY_CARD);
         bottom.setMinimumSize(new Dimension(0, 0));
         bottomArea.add(bottom, BorderLayout.CENTER);
         bottomArea.add(hideStrip(), BorderLayout.EAST);
@@ -472,6 +494,8 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         DebugView.withoutF8(verticalSplit);
         add(verticalSplit, BorderLayout.CENTER);
         add(statusBar(), BorderLayout.SOUTH);
+        ideSettings = readIdeSettings();
+        ActivityMonitor.listen(cpuListener);
         followActivities();
         setJMenuBar(menuBar());
         Keymap.follow(getRootPane(), this::applyKeymap);
@@ -692,8 +716,11 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         updateTitle();
         git.open(root);
         build.open(root, importAgreed, project.settings());
+        terminalPanel.cpuOwner().rename(String.valueOf(root.getFileName()));
+        applyBackground();
         configureJava();
         runs.open(root);
+        searches.open(root);
         runs.projectChanged(project.settings(), build.customClasspath());
         worktreesPanel.open(root);
         lastTerminals = 0;
@@ -1365,7 +1392,7 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
      * Has javac analyse a tab's file as it is in the editor, if it is a Java file, to underline its problems.
      */
     private void analyze(EditorTab tab) {
-        if ((tab == null) || !analysable(tab) || (tabs.indexOfComponent(tab) < 0)) {
+        if (!analysisOn || (tab == null) || !analysable(tab) || (tabs.indexOfComponent(tab) < 0)) {
             return;
         }
         var version = tab.document().version();
@@ -1430,6 +1457,9 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
      * declarations by their names.
      */
     private void findInheritors(EditorTab tab, int version) {
+        if (!markersOn) {
+            return;
+        }
         tab.inheritorsAsked(version);
         java.inheritors(tab.path(), version, tab.document().text(), unsaved(tab), found -> SwingUtilities.invokeLater(() -> {
             if ((tabs.indexOfComponent(tab) >= 0) && (found.inheritors() != null)) {
@@ -2758,6 +2788,7 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
             updateRecentProjects(recent -> recent.withClosed(root));
         }
         dispose();
+        ActivityMonitor.unlisten(cpuListener);
         git.close();
         build.close();
         runs.close();
@@ -2955,6 +2986,8 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
             var analysis = tab.lastAnalysis();
             if (analysis != null) {
                 parts.add(problems(analysis.errorCount(), analysis.warningCount()));
+            } else if (!analysisOn && analysable(tab)) {
+                parts.add("Java analysis off");
             }
             parts.add(tab.language().name());
             parts.add(tab.document().charsetName());
@@ -3078,6 +3111,16 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         notices.add(activity, BorderLayout.EAST);
         right.add(notices, BorderLayout.WEST);
         right.add(info, BorderLayout.CENTER);
+        cpuLink.putClientProperty(FlatClientProperties.STYLE_CLASS, "medium");
+        cpuLink.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        cpuLink.setToolTipText("The share of a processor decaf4j and the programs it started use: click for the Activity Monitor");
+        cpuLink.addMouseListener(new MouseAdapter() {
+            @Override
+            public void mouseClicked(MouseEvent event) {
+                toggleActivityMonitor();
+            }
+        });
+        right.add(cpuLink, BorderLayout.EAST);
         bar.add(right, BorderLayout.EAST);
         return bar;
     }
@@ -3222,6 +3265,7 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         window.add(item(IdeAction.TERMINAL_PANEL, this::toggleTerminalPanel));
         window.add(item(IdeAction.WORKTREES_PANEL, this::toggleWorktreesPanel));
         window.add(item(IdeAction.AGENT_NEEDING_YOU, this::goToWaiting));
+        window.add(item(IdeAction.ACTIVITY_MONITOR, this::toggleActivityMonitor));
         window.add(item(IdeAction.HIDE_TOOL_WINDOW, this::hideToolWindow));
         bar.add(window);
         bar.add(Box.createHorizontalGlue());
@@ -3690,6 +3734,7 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
                 } finally {
                     build.settingsChanged(changed);
                     runs.projectChanged(changed, build.customClasspath());
+                    applyBackground();
                     configureJava();
                 }
             }
@@ -3914,6 +3959,130 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
             showBottom(TERMINAL_CARD);
         }
         terminalPanel.select(view);
+    }
+
+    /**
+     * Window › Activity Monitor, and the status bar's CPU: shows where decaf4j's CPU goes, or hides it when it shows.
+     */
+    void toggleActivityMonitor() {
+        if (bottomArea.isVisible() && ACTIVITY_CARD.equals(bottomCard)) {
+            hideBottom();
+            return;
+        }
+        activityPanel.show(ActivityMonitor.latest());
+        showBottom(ACTIVITY_CARD);
+        activityPanel.table().requestFocusInWindow();
+    }
+
+    /**
+     * The Activity Monitor, for tests.
+     */
+    ActivityMonitorPanel activityPanel() {
+        return activityPanel;
+    }
+
+    /**
+     * The status bar's CPU, for tests.
+     */
+    JLabel cpuLink() {
+        return cpuLink;
+    }
+
+    private void showCpu(ActivityMonitor.Snapshot snapshot) {
+        cpuLink.setText("CPU " + ActivityMonitorPanel.percent(snapshot.percent()));
+        activityPanel.show(snapshot);
+    }
+
+    /**
+     * Starts or stops the background work the project's and the IDE's settings turn on or off, as they say now.
+     */
+    void applyBackground() {
+        var settings = project.settings();
+        java.useSignatures(settings.runs(Work.JAVA_SIGNATURES, ideSettings));
+        git.watchRepository(settings.runs(Work.GIT_STATUS, ideSettings));
+        build.importAutomatically(settings.runs(Work.BUILD_IMPORT, ideSettings));
+        var analysing = settings.runs(Work.JAVA_ANALYSIS, ideSettings);
+        var marking = settings.runs(Work.IMPLEMENTATION_MARKERS, ideSettings);
+        var changed = (analysing != analysisOn) || (marking != markersOn);
+        analysisOn = analysing;
+        markersOn = marking;
+        if (changed) {
+            for (var tab : editorTabs()) {
+                if (!analysisOn) {
+                    tab.clearAnalysis();
+                } else if (!markersOn) {
+                    tab.setInheritors(null);
+                }
+            }
+            analyze(activeTab());
+            updateInfo();
+        }
+        activityPanel.switchesChanged();
+    }
+
+    /**
+     * After the IDE's settings changed, has every window read them again and start or stop its background work.
+     */
+    static void backgroundChanged() {
+        for (var window : WINDOWS) {
+            window.ideSettings = readIdeSettings();
+            window.applyBackground();
+        }
+    }
+
+    private static IdeSettings readIdeSettings() {
+        try {
+            return IdeSettings.load();
+        } catch (IOException | RuntimeException _) {
+            return IdeSettings.DEFAULT;
+        }
+    }
+
+    /**
+     * What the Activity Monitor asks of the window: its project, and turning background work on or off.
+     */
+    private final class ActivityHost implements ActivityMonitorPanel.Host {
+
+        @Override
+        public String project() {
+            var root = project.root();
+            return (root == null) ? "" : String.valueOf(root.getFileName());
+        }
+
+        @Override
+        public boolean runs(Work work) {
+            return project.settings().runs(work, ideSettings);
+        }
+
+        @Override
+        public Boolean projectChoice(Work work) {
+            return project.settings().work().get(work);
+        }
+
+        @Override
+        public void choose(Work work, Boolean on) {
+            try {
+                project.saveSettings(project.settings().withWork(work, on));
+            } catch (IOException e) {
+                showMessage("Cannot keep the project's settings: " + e.getMessage());
+            }
+            applyBackground();
+        }
+
+        @Override
+        public void chooseEverywhere(Work work, boolean on) {
+            try {
+                readIdeSettings().withWork(work, on).save();
+            } catch (IOException e) {
+                showMessage("Cannot keep the settings: " + e.getMessage());
+            }
+            backgroundChanged();
+        }
+
+        @Override
+        public void openSettings() {
+            openProjectSettings(ProjectSettingsDialog.BACKGROUND_PAGE);
+        }
     }
 
     /**

@@ -6,6 +6,8 @@ import decaf4j.git.GitHub;
 import decaf4j.git.Outcome;
 import decaf4j.git.Repository;
 import decaf4j.git.Status;
+import decaf4j.models.Work;
+import decaf4j.process.CpuUse;
 import java.nio.file.Path;
 import java.util.Collections;
 import java.util.Map;
@@ -69,18 +71,31 @@ public final class GitController {
     private final Git git;
     private final GitHub github;
     private final View view;
+
+    /**
+     * Whom git's work is done for, in the Activity Monitor: the project opened.
+     */
+    private final CpuUse.Owner cpu = new CpuUse.Owner("");
+    private final CpuUse.Use commands = new CpuUse.Use(Work.GIT.key(), cpu);
+    private final CpuUse.Use statusReads = new CpuUse.Use(Work.GIT_STATUS.key(), cpu);
+
     /**
      * Runs the commands that change the repository, and reads its status, one at a time, in order, on a virtual thread:
      * a command spends nearly all its time waiting for git, which a virtual thread does without holding a platform
      * thread. What only reads it (a log, a blame, a diff) runs on a virtual thread of its own instead (see
      * {@link #read}).
      */
-    private final ExecutorService worker = Executors.newSingleThreadExecutor(Thread.ofVirtual().name("git").factory());
+    private final ExecutorService worker = Executors.newSingleThreadExecutor(CpuUse.virtualThreads("git", commands));
     private final Activities activities = new Activities();
 
     private final ScheduledExecutorService poller = Executors.newSingleThreadScheduledExecutor(
-        Thread.ofVirtual().name("git-poll").factory()
+        CpuUse.virtualThreads("git-poll", statusReads)
     );
+
+    /**
+     * Whether the status is read again whenever the repository changes (Git status, a kind of background work).
+     */
+    private volatile boolean watching = true;
 
     private final AtomicBoolean refreshWaiting = new AtomicBoolean();
 
@@ -131,6 +146,7 @@ public final class GitController {
      * Looks for the repository that contains the project folder.
      */
     public void open(Path folder) {
+        cpu.rename(String.valueOf(folder.getFileName()));
         worker.execute(() -> {
             try {
                 if (!versionChecked) {
@@ -224,7 +240,7 @@ public final class GitController {
         if (reader != null) {
             latestReads.put(reader, number);
         }
-        Thread.ofVirtual().name("git-read").start(() -> {
+        CpuUse.virtualThreads("git-read", commands).newThread(() -> {
             try (var _ = activities.start("Reading from git")) {
                 var result = task.run(current);
                 SwingUtilities.invokeLater(() -> {
@@ -235,7 +251,15 @@ public final class GitController {
             } catch (GitException | RuntimeException e) {
                 SwingUtilities.invokeLater(() -> view.showError("Git", e.getMessage()));
             }
-        });
+        }).start();
+    }
+
+    /**
+     * Reads the status again whenever the repository changes, or stops doing so; off, it is read only when asked
+     * ({@link #refresh}) and after commands.
+     */
+    public void watchRepository(boolean on) {
+        watching = on;
     }
 
     /**
@@ -255,7 +279,7 @@ public final class GitController {
 
     private void poll() {
         var current = repository;
-        if (current == null) {
+        if ((current == null) || !watching) {
             return;
         }
         var now = current.dir().fingerprint();
@@ -269,6 +293,10 @@ public final class GitController {
      * the window should look at its files too.
      */
     private void readStatus(boolean external) {
+        CpuUse.as(statusReads, () -> readStatusAndPublish(external));
+    }
+
+    private void readStatusAndPublish(boolean external) {
         var current = repository;
         var fresh = (current == null) ? null : readStatusNow(current);
         SwingUtilities.invokeLater(() -> {

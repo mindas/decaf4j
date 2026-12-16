@@ -16,8 +16,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.StructuredTaskScope;
+import java.util.concurrent.ThreadFactory;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.stream.Gatherers;
 
 /**
  * The project's declarations by name: every type, and every member of a type or of a file, so that
@@ -107,11 +109,19 @@ public final class SymbolIndex {
     }
 
     /**
-     * Indexes every source file under the root, skipping build output and VCS folders. Stops early when cancelled. The
-     * files are read and lexed at the same time, each on a virtual thread, a chunk of them at a time, and indexed in the
-     * order the folders list them.
+     * Indexes every source file under the root, as {@link #indexProject(Path, BooleanSupplier, Consumer, ThreadFactory)}
+     * does, on virtual threads.
      */
     public Stats indexProject(Path root, BooleanSupplier cancelled, Consumer<String> progress) {
+        return indexProject(root, cancelled, progress, Thread.ofVirtual().factory());
+    }
+
+    /**
+     * Indexes every source file under the root, skipping build output and VCS folders. Stops early when cancelled. The
+     * files are read and lexed a chunk at a time, the chunk split into one part for each processor, each part on a
+     * thread {@code threads} makes, and indexed in the order the folders list them.
+     */
+    public Stats indexProject(Path root, BooleanSupplier cancelled, Consumer<String> progress, ThreadFactory threads) {
         var finder = new Finder(root, cancelled);
         try {
             Files.walkFileTree(root, finder);
@@ -124,7 +134,7 @@ public final class SymbolIndex {
             var chunk = finder.found.subList(from, Math.min(finder.found.size(), from + CHUNK));
             List<List<Symbol>> read;
             try {
-                read = readAll(chunk);
+                read = readAll(chunk, threads);
             } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
                 break;
@@ -145,18 +155,23 @@ public final class SymbolIndex {
     }
 
     /**
-     * The declarations of each file, read at the same time; null for a file that could not be read.
+     * The declarations of each file, in parts read at the same time, one for each processor; null for a file that could
+     * not be read.
      */
-    private static List<List<Symbol>> readAll(List<Path> files) throws InterruptedException {
-        try (var scope = StructuredTaskScope.<List<Symbol>>open()) {
-            var subtasks = new ArrayList<StructuredTaskScope.Subtask<List<Symbol>>>();
-            for (var file : files) {
-                subtasks.add(scope.fork(() -> lex(file)));
+    private static List<List<Symbol>> readAll(List<Path> files, ThreadFactory threads) throws InterruptedException {
+        var processors = Runtime.getRuntime().availableProcessors();
+        var size = Math.max(1, Math.ceilDiv(files.size(), processors));
+        var parts = files.stream().gather(Gatherers.windowFixed(size)).toList();
+        var joiner = StructuredTaskScope.Joiner.awaitAllSuccessfulOrThrow();
+        try (var scope = StructuredTaskScope.open(joiner, configuration -> configuration.withThreadFactory(threads))) {
+            var subtasks = new ArrayList<StructuredTaskScope.Subtask<List<List<Symbol>>>>();
+            for (var part : parts) {
+                subtasks.add(scope.fork(() -> part.stream().map(SymbolIndex::lex).toList()));
             }
             scope.join();
             var read = new ArrayList<List<Symbol>>();
             for (var subtask : subtasks) {
-                read.add(subtask.get());
+                read.addAll(subtask.get());
             }
             return read;
         } catch (ExecutionException e) {

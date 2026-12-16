@@ -1,9 +1,11 @@
 package decaf4j.views;
 
+import com.google.common.html.HtmlEscapers;
 import decaf4j.models.Document;
 import decaf4j.models.IdeSettings;
 import decaf4j.models.IdeSettings.FontChoice;
 import decaf4j.models.Pos;
+import decaf4j.models.Work;
 import decaf4j.views.ColorScheme.Group;
 import decaf4j.views.ColorScheme.Key;
 import java.awt.BorderLayout;
@@ -33,6 +35,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -84,6 +87,7 @@ final class SettingsDialog extends JDialog {
     static final String IMPORTS = "Imports";
     static final String TERMINAL = "Terminal";
     static final String SYSTEM = "System";
+    static final String BACKGROUND = "Background Work";
 
     private static final String SAMPLE = """
         /**
@@ -136,8 +140,9 @@ final class SettingsDialog extends JDialog {
     private final JPanel content = new JPanel(cards);
     private final CodeStylePage codeStylePage;
     private final ImportsPage importsPage;
-    private final JList<String> pages = new JList<>(new String[] {EDITOR_COLOURS, FONTS, KEYMAP, CODE_STYLE, IMPORTS, TERMINAL, SYSTEM});
+    private final JList<String> pages = new JList<>(new String[] {EDITOR_COLOURS, FONTS, KEYMAP, CODE_STYLE, IMPORTS, TERMINAL, BACKGROUND, SYSTEM});
     private final JCheckBox confirmExit = new JCheckBox("Confirm before exiting decaf4j");
+    private final Map<Work, JCheckBox> workBoxes = new EnumMap<>(Work.class);
     private final JTextField setupCommand = new JTextField();
     private final JCheckBox reopenTerminals = new JCheckBox("Open a project's terminal tabs again when it opens again");
     private final JCheckBox agentsInEditor = new JCheckBox("Open agents' terminals among the editor's tabs");
@@ -219,6 +224,9 @@ final class SettingsDialog extends JDialog {
         reopenTerminals.setSelected(settings.reopenTerminals());
         agentsInEditor.setSelected(settings.agentsInEditor());
         confirmExit.setSelected(settings.confirmExit());
+        for (var work : Work.switchables()) {
+            workBoxes.put(work, new JCheckBox(work.label(), settings.runs(work)));
+        }
         layOut();
         schemeBox.addActionListener(_ -> {
             if (!updating && (schemeBox.getSelectedItem() instanceof ColorScheme scheme)) {
@@ -344,6 +352,13 @@ final class SettingsDialog extends JDialog {
         return agentsInEditor;
     }
 
+    /**
+     * The box that turns a kind of background work on or off, for tests.
+     */
+    JCheckBox workBox(Work work) {
+        return workBoxes.get(work);
+    }
+
     JCheckBox confirmExitBox() {
         return confirmExit;
     }
@@ -439,7 +454,11 @@ final class SettingsDialog extends JDialog {
                 .withReopenTerminals(reopenTerminals.isSelected())
                 .withAgentsInEditor(agentsInEditor.isSelected())
                 .withConfirmExit(confirmExit.isSelected());
+            for (var entry : workBoxes.entrySet()) {
+                settings = settings.withWork(entry.getKey(), entry.getValue().isSelected());
+            }
             settings.save();
+            IdeFrame.backgroundChanged();
             CodeStyles.use(settings.javaStyle(), settings.importStyle());
             applied = selected();
             appliedInterfaceFont = fontsPage.interfaceFont();
@@ -602,6 +621,41 @@ final class SettingsDialog extends JDialog {
     }
 
     /**
+     * The background work every project runs unless its own settings say otherwise, each kind with what it is for.
+     */
+    private JComponent backgroundPage() {
+        var list = new JPanel(new GridBagLayout());
+        var place = new GridBagConstraints();
+        place.gridx = 0;
+        place.gridy = 0;
+        place.anchor = GridBagConstraints.WEST;
+        place.fill = GridBagConstraints.HORIZONTAL;
+        place.weightx = 1;
+        var intro = new JLabel("""
+            <html>Work decaf4j does on its own, in every project whose settings (File › Project Settings › Background Work)
+            leave it to these. Window › Activity Monitor shows the CPU each kind uses.</html>""");
+        intro.setBorder(BorderFactory.createEmptyBorder(0, 0, 8, 0));
+        list.add(intro, place);
+        for (var work : Work.switchables()) {
+            place.gridy++;
+            place.insets = new Insets(8, 0, 0, 0);
+            list.add(workBoxes.get(work), place);
+            var description = new JLabel("<html>" + HtmlEscapers.htmlEscaper().escape(work.description()) + "</html>");
+            description.setForeground(Theme.hint());
+            place.gridy++;
+            place.insets = new Insets(0, 24, 0, 0);
+            list.add(description, place);
+        }
+        place.gridy++;
+        place.weighty = 1;
+        list.add(Box.createGlue(), place);
+        var page = new JPanel(new BorderLayout());
+        page.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
+        page.add(list, BorderLayout.CENTER);
+        return page;
+    }
+
+    /**
      * The System page: whether decaf4j asks before it ends, as IntelliJ IDEA's System Settings have it.
      */
     private JComponent systemPage() {
@@ -717,6 +771,7 @@ final class SettingsDialog extends JDialog {
         content.add(codeStylePage, CODE_STYLE);
         content.add(importsPage, IMPORTS);
         content.add(terminalPage(), TERMINAL);
+        content.add(backgroundPage(), BACKGROUND);
         content.add(systemPage(), SYSTEM);
         pages.addListSelectionListener(_ -> {
             if (pages.getSelectedValue() != null) {

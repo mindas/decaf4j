@@ -18,7 +18,8 @@ import java.util.function.Consumer;
 /**
  * Runs a command-line tool without a shell, so no argument is ever re-split or expanded. Stdin is closed or fed from a
  * string, stdout and stderr are read at the same time, and a command that outlives its timeout is killed with its
- * children. Used for git, gh, mvn and gradle.
+ * children. Each command's CPU, with its children's, is counted by {@link CpuUse} for the work that ran it. Used for git,
+ * gh, mvn and gradle.
  */
 public final class Processes {
 
@@ -49,6 +50,7 @@ public final class Processes {
         } catch (IOException e) {
             throw new IOException("Cannot run " + command.getFirst() + ": " + e.getMessage(), e);
         }
+        CpuUse.watch(process, command.getFirst());
         // stdout and stderr are read at the same time, each by a subtask on its own virtual thread, so a command that
         // fills one pipe while we read the other cannot stall. Killing the command closes both pipes, which ends the
         // subtasks, so the scope is always joined.

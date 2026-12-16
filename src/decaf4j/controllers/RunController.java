@@ -12,6 +12,8 @@ import decaf4j.debug.Pause;
 import decaf4j.debug.SourceLine;
 import decaf4j.debug.Variable;
 import decaf4j.models.ProjectSettings;
+import decaf4j.models.Work;
+import decaf4j.process.CpuUse;
 import decaf4j.process.RunningProcess;
 import decaf4j.run.JavaFiles;
 import decaf4j.run.Launch;
@@ -116,11 +118,11 @@ public final class RunController {
         private volatile Integer exitCode;
         private volatile Pause pause;
 
-        private Run(int id, RunConfiguration configuration, boolean debug) {
+        private Run(int id, RunConfiguration configuration, boolean debug, CpuUse.Use running) {
             this.id = id;
             this.configuration = configuration;
             this.debug = debug;
-            commands = debug ? Executors.newSingleThreadExecutor(Thread.ofVirtual().name("debug-" + id).factory()) : null;
+            commands = debug ? Executors.newSingleThreadExecutor(CpuUse.virtualThreads("debug-" + id, running)) : null;
         }
 
         public int id() {
@@ -191,6 +193,13 @@ public final class RunController {
     private final AtomicInteger runIds = new AtomicInteger();
     private final Activities activities = new Activities();
     private final List<Run> runs = new ArrayList<>();
+
+    /**
+     * Whom runs are for, in the Activity Monitor: the project opened. A run's program counts for it, by the
+     * configuration's name.
+     */
+    private final CpuUse.Owner cpu = new CpuUse.Owner("");
+    private final CpuUse.Use running = new CpuUse.Use(Work.RUNS.key(), cpu);
     private RunConfigurations configurations = RunConfigurations.empty();
     private volatile Breakpoints breakpoints = Breakpoints.none();
     private volatile ProjectSettings settings = ProjectSettings.DEFAULT;
@@ -214,6 +223,7 @@ public final class RunController {
      */
     public void open(Path folder) {
         root = folder;
+        cpu.rename(String.valueOf(folder.getFileName()));
         try {
             configurations = RunConfigurations.load(folder);
         } catch (IOException e) {
@@ -361,11 +371,13 @@ public final class RunController {
     }
 
     private Run start(RunConfiguration configuration, boolean debug) {
-        var run = new Run(runIds.incrementAndGet(), configuration, debug);
+        var run = new Run(runIds.incrementAndGet(), configuration, debug, running.withDetail(configuration.name()));
         runs.add(run);
         view.started(run);
         var folder = root;
-        var thread = Thread.ofVirtual().name("run-" + configuration.name()).unstarted(() -> work(run, folder));
+        // The program, and the build tool compiling for it, count for the run in the Activity Monitor.
+        var thread = CpuUse.virtualThreads("run-" + configuration.name(), running.withDetail(configuration.name()))
+            .newThread(() -> work(run, folder));
         synchronized (run.lock) {
             run.worker = thread;
         }

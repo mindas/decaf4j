@@ -124,6 +124,8 @@ enum IdeAction {
     // IntelliJ IDEA has nothing like these: their keys are decaf4j's own, ones its keymaps leave free.
     WORKTREES_PANEL(Scope.MAIN, "window.worktreesPanel", "Window", "Worktrees Tool Window", "ctrl alt shift A"),
     AGENT_NEEDING_YOU(Scope.MAIN, "window.agentNeedingYou", "Window", "Go to Terminal That Needs You", "alt shift W"),
+    // IntelliJ IDEA's Activity Monitor (Help › Diagnostic Tools) has no key.
+    ACTIVITY_MONITOR(Scope.MAIN, "window.activityMonitor", "Window", "Activity Monitor"),
 
     HIDE_TOOL_WINDOW(Scope.MAIN, "window.hideToolWindow", "Window", "Hide Active Tool Window", "shift ESCAPE"),
 

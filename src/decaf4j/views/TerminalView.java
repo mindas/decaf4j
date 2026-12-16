@@ -1,6 +1,8 @@
 package decaf4j.views;
 
 import decaf4j.mcp.McpServer;
+import decaf4j.models.Work;
+import decaf4j.process.CpuUse;
 import decaf4j.terminal.Activity;
 import decaf4j.terminal.History;
 import decaf4j.terminal.Keys;
@@ -93,6 +95,11 @@ final class TerminalView extends JComponent {
          * Whether the terminal is among the editor's tabs rather than in the Terminal tool window.
          */
         boolean isInEditor(TerminalView view);
+
+        /**
+         * Whom the terminal's programs work for, in the Activity Monitor: the window's project.
+         */
+        CpuUse.Owner cpuOwner();
     }
 
     static final int SCROLLBACK = 10_000;
@@ -205,6 +212,7 @@ final class TerminalView extends JComponent {
             code -> SwingUtilities.invokeLater(() -> finish(code))
         );
         terminal = session.terminal();
+        CpuUse.watch(session.pid(), command.getFirst(), new CpuUse.Use(Work.TERMINALS.key(), host.cpuOwner(), name));
         // Fed before any of the program's output, which is read on this thread only after the constructor.
         terminal.feed(history);
         terminal.setListener(new Terminal.Listener() {
@@ -370,6 +378,7 @@ final class TerminalView extends JComponent {
     }
 
     private void finish(int exitCode) {
+        CpuUse.ended(session.pid());
         while (!session.isEnded() && session.pump(PUMP_BYTES)) {
             // Shows the last of the output.
         }

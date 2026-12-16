@@ -16,8 +16,10 @@ import decaf4j.models.FileSearch;
 import decaf4j.models.Library;
 import decaf4j.models.Pos;
 import decaf4j.models.ProjectSettings;
+import decaf4j.models.Work;
 import decaf4j.navigation.LibraryIndex;
 import decaf4j.navigation.SymbolIndex;
+import decaf4j.process.CpuUse;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -188,34 +190,40 @@ public final class JavaController {
     private static final List<String> INTERNAL = List.of("sun.", "com.sun.", "jdk.internal.");
 
     /**
-     * Analyses and completions, for the file being edited.
+     * Whom the lanes' work is done for, in the Activity Monitor: the project configured.
      */
-    private final Lane editing = new Lane("java-analysis");
+    private final CpuUse.Owner cpu = new CpuUse.Owner("");
+
+    /**
+     * Analyses and completions, for the file being edited; the CPU of completions and of import lookups counts as code
+     * insight, the rest as Java analysis.
+     */
+    private final Lane editing = new Lane("java-analysis", Work.JAVA_ANALYSIS);
 
     /**
      * Find Usages.
      */
-    private final Lane searching = new Lane("java-usages");
+    private final Lane searching = new Lane("java-usages", Work.CODE_INSIGHT);
 
     /**
-     * What inherits from a file's declarations, and Go to Implementation.
+     * What inherits from a file's declarations, and Go to Implementation, whose CPU counts as code insight.
      */
-    private final Lane hierarchy = new Lane("java-hierarchy");
+    private final Lane hierarchy = new Lane("java-hierarchy", Work.IMPLEMENTATION_MARKERS);
 
     /**
      * Brings the project's signatures up to date, so that the other lanes' javac reads its classes from class files.
      */
-    private final Lane signing = new Lane("java-signatures");
+    private final Lane signing = new Lane("java-signatures", Work.JAVA_SIGNATURES);
 
     /**
      * Data flow to and from here, a step at a time.
      */
-    private final Lane flowing = new Lane("java-dataflow");
+    private final Lane flowing = new Lane("java-dataflow", Work.CODE_INSIGHT);
 
     /**
      * The refactorings: working out what they change, one after another.
      */
-    private final Lane refactoring = new Lane("java-refactoring");
+    private final Lane refactoring = new Lane("java-refactoring", Work.CODE_INSIGHT);
 
     /**
      * The work the user may be waiting on: analysing the file in the editor, finding what implements its declarations,
@@ -270,6 +278,16 @@ public final class JavaController {
     private volatile JavaSetup setup = new JavaSetup(List.of(), List.of(), Runtime.version().feature(), false);
 
     /**
+     * The setup without signatures, once configured; null before.
+     */
+    private volatile JavaSetup plain;
+
+    /**
+     * Whether the project's signatures are kept and read (Java signatures, a kind of background work).
+     */
+    private volatile boolean signaturesOn = true;
+
+    /**
      * The inspections the project has on; read on both threads.
      */
     private volatile Set<Inspection> inspections = Inspection.defaults();
@@ -319,6 +337,9 @@ public final class JavaController {
         var level = settings.languageLevel();
         var release = JavaSetup.release(level.release(), settings.jdkVersion());
         var preview = level.preview() && (release == Runtime.version().feature());
+        if (project != null) {
+            cpu.rename(String.valueOf(project.getFileName()));
+        }
         editing.submit(() -> {
             List<Path> roots;
             try {
@@ -326,10 +347,34 @@ public final class JavaController {
             } catch (IOException _) {
                 roots = List.of();
             }
-            var plain = new JavaSetup(roots, classpath, release, preview);
-            setup = (signaturesRoot == null) ? plain : plain.withSignatures(Signatures.folder(signaturesRoot, plain));
+            plain = new JavaSetup(roots, classpath, release, preview);
+            setup = withSignatures(plain);
             sourcesChanged();
         });
+    }
+
+    /**
+     * Keeps and reads the project's signatures, or stops doing so; off, javac reads the project's sources.
+     */
+    public void useSignatures(boolean on) {
+        if (signaturesOn == on) {
+            return;
+        }
+        signaturesOn = on;
+        editing.submit(() -> {
+            var current = plain;
+            if (current != null) {
+                setup = withSignatures(current);
+                sourcesChanged();
+            }
+        });
+    }
+
+    private JavaSetup withSignatures(JavaSetup current) {
+        if ((signaturesRoot == null) || !signaturesOn) {
+            return current;
+        }
+        return current.withSignatures(Signatures.folder(signaturesRoot, current));
     }
 
     /**
@@ -337,7 +382,7 @@ public final class JavaController {
      * disk. Until then, javac reads a file changed since its signatures were written from its source.
      */
     public void sourcesChanged() {
-        if ((signaturesRoot != null) && !syncAsked.getAndSet(true)) {
+        if ((signaturesRoot != null) && signaturesOn && !syncAsked.getAndSet(true)) {
             signing.submit(this::syncSignatures);
         }
     }
@@ -417,6 +462,10 @@ public final class JavaController {
      * Works out the completion asked for last, if it has not been yet.
      */
     private void completePending() {
+        CpuUse.as(editing.use(Work.CODE_INSIGHT), this::completeWaiting);
+    }
+
+    private void completeWaiting() {
         var taken = pendingCompletion.getAndSet(null);
         if (taken != null) {
             taken.done().accept(completeNow(taken));
@@ -487,7 +536,7 @@ public final class JavaController {
      */
     public void importCandidates(Path file, String text, String name, Consumer<List<String>> done) {
         var key = file.toAbsolutePath().normalize();
-        editing.submit(() -> {
+        editing.submit(Work.CODE_INSIGHT, () -> {
             Set<String> exported;
             try {
                 exported = editing.analyzerFor(key, text).exportedPackages();
@@ -626,6 +675,10 @@ public final class JavaController {
     }
 
     private void implementationsPending() {
+        CpuUse.as(hierarchy.use(Work.CODE_INSIGHT), this::findImplementationsWaiting);
+    }
+
+    private void findImplementationsWaiting() {
         var request = pendingImplementations.getAndSet(null);
         if (request == null) {
             return;
@@ -720,7 +773,7 @@ public final class JavaController {
     public void importNeeds(Path file, int version, String text, Map<Path, String> unsaved, Consumer<ImportsNeeded> done) {
         var key = file.toAbsolutePath().normalize();
         var open = Map.copyOf(unsaved);
-        editing.submit(activities.during("Resolving the imports of " + key.getFileName(), () -> {
+        editing.submit(Work.CODE_INSIGHT, activities.during("Resolving the imports of " + key.getFileName(), () -> {
             try {
                 var java = editing.analyzerFor(key, text);
                 done.accept(new ImportsNeeded(key, version, java.importNeeds(key, text, open, () -> false), null));
@@ -832,7 +885,8 @@ public final class JavaController {
     }
 
     /**
-     * A virtual thread that runs javac tasks one after another, with an analyzer of its own.
+     * A thread that runs javac tasks one after another, with an analyzer of its own. It is a platform thread, so the
+     * Activity Monitor can count its CPU, which the JVM cannot measure for a virtual thread.
      *
      * <p>Identity class: it is the thread, and keeps the analyzer it made for the setup in use.
      */
@@ -845,8 +899,15 @@ public final class JavaController {
          */
         private JavaAnalyzer analyzer;
 
-        Lane(String name) {
-            thread = Executors.newSingleThreadExecutor(Thread.ofVirtual().name(name).factory());
+        Lane(String name, Work work) {
+            thread = Executors.newSingleThreadExecutor(CpuUse.threads(name, use(work)));
+        }
+
+        /**
+         * Work of a kind done for the project, as the Activity Monitor counts it.
+         */
+        CpuUse.Use use(Work work) {
+            return new CpuUse.Use(work.key(), cpu);
         }
 
         void submit(Runnable task) {
@@ -855,6 +916,13 @@ public final class JavaController {
             } catch (RejectedExecutionException _) {
                 // Closed: the window is going away.
             }
+        }
+
+        /**
+         * Runs a task whose CPU counts as {@code work} rather than as the lane's own.
+         */
+        void submit(Work work, Runnable task) {
+            submit(() -> CpuUse.as(use(work), task));
         }
 
         /**

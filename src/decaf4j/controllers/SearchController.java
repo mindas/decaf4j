@@ -2,6 +2,8 @@ package decaf4j.controllers;
 
 import decaf4j.models.FileSearch;
 import decaf4j.models.TextSearch;
+import decaf4j.models.Work;
+import decaf4j.process.CpuUse;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -127,6 +129,20 @@ public final class SearchController {
     private final Activities activities = new Activities();
 
     /**
+     * Whom searches are done for, in the Activity Monitor: the project opened. They read and match files themselves, so
+     * they run on platform threads, whose CPU the monitor counts.
+     */
+    private final CpuUse.Owner cpu = new CpuUse.Owner("");
+    private final CpuUse.Use searching = new CpuUse.Use(Work.SEARCH.key(), cpu);
+
+    /**
+     * Takes a project as the one searches are done for.
+     */
+    public void open(Path folder) {
+        cpu.rename(String.valueOf(folder.getFileName()));
+    }
+
+    /**
      * Starts a search, stopping the one running, if any. {@code open} holds the lines of the files open in the editor.
      */
     public Search start(Request request, Map<Path, List<String>> open, Results results) {
@@ -134,7 +150,7 @@ public final class SearchController {
         var search = new Search();
         current = search;
         var openLines = Map.copyOf(open);
-        Thread.ofVirtual().name("find-in-files").start(() -> {
+        CpuUse.start("find-in-files", searching, () -> {
             try (var _ = activities.start("Searching in files")) {
                 run(request, openLines, results, search.stopped);
             } catch (RuntimeException e) {
@@ -153,7 +169,7 @@ public final class SearchController {
      */
     public void replace(List<FileReplace> files, TextSearch search, String replace, Consumer<List<Replaced>> done) {
         var replacing = List.copyOf(files);
-        Thread.ofVirtual().name("replace-in-files").start(() -> {
+        CpuUse.start("replace-in-files", searching, () -> {
             var outcomes = new ArrayList<Replaced>();
             try (var _ = activities.start("Replacing in files")) {
                 for (var file : replacing) {

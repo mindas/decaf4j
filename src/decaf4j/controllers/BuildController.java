@@ -9,7 +9,9 @@ import decaf4j.buildtools.ProjectLibraries;
 import decaf4j.models.CacheFolder;
 import decaf4j.models.Library;
 import decaf4j.models.ProjectSettings;
+import decaf4j.models.Work;
 import decaf4j.navigation.LibraryIndex;
+import decaf4j.process.CpuUse;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -83,7 +85,23 @@ public final class BuildController {
     private final Path extractRoot;
     private final Map<String, String> environment;
     private final ProjectLibraries projectLibraries;
-    private final ExecutorService worker = Executors.newSingleThreadExecutor(Thread.ofVirtual().name("build-import").factory());
+    /**
+     * Whom the imports are done for, in the Activity Monitor: the project opened.
+     */
+    private final CpuUse.Owner cpu = new CpuUse.Owner("");
+
+    /**
+     * Imports and reads the libraries one job at a time, on a platform thread, so the Activity Monitor counts its CPU
+     * (indexing the libraries' jars) with that of the build tool it runs.
+     */
+    private final ExecutorService worker = Executors.newSingleThreadExecutor(
+        CpuUse.threads("build-import", new CpuUse.Use(Work.BUILD_IMPORT.key(), cpu))
+    );
+
+    /**
+     * Whether the build is imported again on its own when its files change (Build import, a kind of background work).
+     */
+    private volatile boolean automatic = true;
     private final Activities activities = new Activities();
     private final AtomicInteger generation = new AtomicInteger();
     private volatile LibraryIndex libraries = LibraryIndex.empty();
@@ -194,6 +212,7 @@ public final class BuildController {
     public void open(Path folder, boolean agreed, ProjectSettings projectSettings) {
         var current = generation.incrementAndGet();
         root = folder;
+        cpu.rename(String.valueOf(folder.getFileName()));
         tool = BuildTool.of(folder);
         trusted = false;
         settings = projectSettings;
@@ -238,12 +257,21 @@ public final class BuildController {
                 publish(opened, index, State.IMPORTED);
                 if (agreed) {
                     importNow();
-                } else if (!fingerprint.equals(entry.fingerprint())) {
+                } else if (!fingerprint.equals(entry.fingerprint()) && automatic) {
                     view.showMessage(opened.label() + " build files changed since the last import");
                     importNow();
+                } else if (!fingerprint.equals(entry.fingerprint())) {
+                    view.showMessage(opened.label() + " build files changed since the last import: Build › Reload imports them");
                 }
             });
         }));
+    }
+
+    /**
+     * Imports the build again on its own when its files change, or stops doing so; off, only {@link #reload} imports it.
+     */
+    public void importAutomatically(boolean on) {
+        automatic = on;
     }
 
     /**
@@ -276,11 +304,12 @@ public final class BuildController {
     }
 
     /**
-     * Imports the build again after one of its files was saved, if the user has imported it before.
+     * Imports the build again after one of its files was saved, if the user has imported it before and imports are
+     * automatic.
      */
     public void fileSaved(Path file) {
         var folder = root;
-        if (trusted && (folder != null) && (tool != null) && file.startsWith(folder) && BuildTool.isBuildFile(file)) {
+        if (automatic && trusted && (folder != null) && (tool != null) && file.startsWith(folder) && BuildTool.isBuildFile(file)) {
             importNow();
         }
     }

@@ -57,6 +57,7 @@ public final class RunningProcess {
         } catch (IOException e) {
             throw new IOException("Cannot run " + command.getFirst() + ": " + e.getMessage(), e);
         }
+        CpuUse.watch(process, command.getFirst());
         var running = new RunningProcess(process);
         Thread.ofVirtual().name("run-" + process.pid()).start(() -> running.supervise(listener));
         return running;
