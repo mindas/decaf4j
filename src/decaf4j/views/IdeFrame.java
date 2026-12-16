@@ -33,6 +33,7 @@ import decaf4j.git.Branch;
 import decaf4j.git.ChangedFile;
 import decaf4j.git.Commit;
 import decaf4j.git.Git;
+import decaf4j.git.GitException;
 import decaf4j.git.GitHub;
 import decaf4j.git.Operation;
 import decaf4j.git.Repository;
@@ -650,6 +651,30 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
      */
     public void openProject(Path folder) {
         openProject(folder, false);
+    }
+
+    /**
+     * Opens a window listing the files that differ between {@code from} and the project's working tree, each opening
+     * its diff, for the {@code --changes} start option.
+     */
+    public void showChangesSince(String from) {
+        var root = project().root();
+        Thread.ofVirtual().name("git-read").start(() -> {
+            try {
+                var files = Repository.find(Git.system(), root).changes(from, null);
+                SwingUtilities.invokeLater(() -> new ChangesWindow(
+                    from + " ↔ working tree",
+                    gitActions,
+                    files,
+                    from,
+                    null,
+                    from,
+                    "Working tree"
+                ).setVisible(true));
+            } catch (GitException e) {
+                SwingUtilities.invokeLater(() -> showMessage("Git: " + e.getMessage()));
+            }
+        });
     }
 
     /**

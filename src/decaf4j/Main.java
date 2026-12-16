@@ -34,6 +34,7 @@ public final class Main {
     private static final String USAGE = """
         usage: decaf4j [folder-or-file ...]
                decaf4j --diff LEFT RIGHT
+               decaf4j --changes FOLDER REVISION
                decaf4j --merge BASE OURS THEIRS [--output FILE]
                decaf4j --mcp""";
 
@@ -53,6 +54,11 @@ public final class Main {
         // The name macOS shows in the menu bar, the Dock and the app switcher, which is "java" otherwise. Must also be
         // set before AWT starts; other systems ignore it.
         System.setProperty("apple.awt.application.name", "decaf4j");
+        if ((args.length == 3) && args[0].equals("--changes")) {
+            // The project, and a window of the files that differ between REVISION and its working tree
+            SwingUtilities.invokeLater(() -> start(new String[] {args[1]}).showChangesSince(args[2]));
+            return;
+        }
         if ((args.length > 0) && args[0].startsWith("--")) {
             SwingUtilities.invokeLater(() -> startTool(args));
             return;
@@ -60,7 +66,7 @@ public final class Main {
         SwingUtilities.invokeLater(() -> start(args));
     }
 
-    private static void start(String[] args) {
+    private static IdeFrame start(String[] args) {
         Startup.setAppIcon();
         var problems = Startup.applySettings();
         var frame = new IdeFrame();
@@ -73,7 +79,7 @@ public final class Main {
         }
         if (args.length == 0) {
             IdeFrame.restoreSession(frame);
-            return;
+            return frame;
         }
         var missing = new ArrayList<String>();
         for (var arg : args) {
@@ -98,6 +104,7 @@ public final class Main {
                 JOptionPane.WARNING_MESSAGE
             );
         }
+        return frame;
     }
 
     private static void startTool(String[] args) {
