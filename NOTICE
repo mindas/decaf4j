@@ -27,8 +27,13 @@ Libraries
 ---------
 
 These are not part of the source distribution: build.sh downloads them from Maven Central into
-lib/ (deps.txt lists them). A distribution that includes them must include their licences, which
-each jar carries in its META-INF folder.
+lib/ (deps.txt lists them). A distribution that includes them must include their licences. Most
+jars carry theirs in their META-INF folder, but OpenJFX's jars carry none: a distribution that
+includes lib/javafx must add the GNU GPL v2 with the Classpath Exception
+(https://openjdk.org/legal/gplv2+ce.html), say where OpenJFX's source is
+(https://github.com/openjdk/jfx, at the tag of the version in deps.txt), and add the notices of the
+third-party code built into javafx-web's native library (WebKit, ICU, libxml2, libxslt and others),
+which OpenJFX's SDK gives in its legal folder.
 
     com.formdev:flatlaf                         Apache License 2.0
     com.formdev:flatlaf-extras                  Apache License 2.0
