@@ -13,8 +13,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.Base64;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -38,8 +40,9 @@ import javax.swing.JPanel;
  * {@code matchMedia('(prefers-color-scheme: dark)')} and turns the page's {@code prefers-color-scheme} CSS rules on or
  * off to match. Markdown is turned
  * into HTML by {@link Markdown} and drawn in the colour scheme's colours, as GitHub draws a README. A page that sets no
- * colours of its own takes the scheme's; one that does keeps its own. A link to a web site opens in the desktop's
- * browser.
+ * colours of its own takes the scheme's; one that does keeps its own. A Markdown file's {@code mermaid} code blocks are
+ * drawn as diagrams, as GitHub draws them, by Mermaid's own script, which comes in its WebJar on the classpath. A link
+ * to a web site opens in the desktop's browser.
  */
 final class HtmlPreview extends JPanel {
 
@@ -149,6 +152,77 @@ final class HtmlPreview extends JPanel {
         return own;
     }
 
+    /**
+     * Mermaid's script in its WebJar, on the classpath.
+     */
+    private static final String MERMAID_RESOURCE = "/META-INF/resources/webjars/mermaid/12.3.0/dist/mermaid.min.js";
+
+    /**
+     * Mermaid's script written beside the pages, so a page loaded from a file can load it; empty if it is not on the
+     * classpath or cannot be written, and then diagrams are shown as their source.
+     */
+    private static final LazyConstant<Optional<Path>> MERMAID_SCRIPT = LazyConstant.of(HtmlPreview::mermaidScript);
+
+    private static Optional<Path> mermaidScript() {
+        var version = MERMAID_RESOURCE.replaceAll(".*/mermaid/([^/]+)/.*", "$1");
+        var script = CacheFolder.of("previews").resolve("mermaid-" + version + ".min.js");
+        if (Files.isRegularFile(script)) {
+            return Optional.of(script);
+        }
+        try (var in = HtmlPreview.class.getResourceAsStream(MERMAID_RESOURCE)) {
+            if (in == null) {
+                return Optional.empty();
+            }
+            Files.createDirectories(script.getParent());
+            var part = script.resolveSibling(script.getFileName() + "." + ProcessHandle.current().pid() + ".part");
+            Files.copy(in, part, StandardCopyOption.REPLACE_EXISTING);
+            Files.move(part, script, StandardCopyOption.REPLACE_EXISTING,
+                StandardCopyOption.ATOMIC_MOVE);
+            return Optional.of(script);
+        } catch (IOException _) {
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * Draws each {@code mermaid} code block as its diagram, in the scheme's colours ({@code %1$s} true for dark) and the
+     * interface's font ({@code %2$s}, a JavaScript string). A diagram that cannot be drawn keeps its source, with why
+     * under it. The page grows as diagrams are drawn, after it has loaded and been scrolled back to where it was, so it
+     * is scrolled there again once they are.
+     */
+    private static final String MERMAID = """
+        <script>(function () {
+          mermaid.initialize({startOnLoad: false, securityLevel: 'strict', theme: %1$s ? 'dark' : 'default',
+            fontFamily: %2$s});
+          var blocks = document.querySelectorAll('pre > code.language-mermaid');
+          var drawn = [];
+          for (var i = 0; i < blocks.length; i++) {
+            drawn.push((function (code, id) {
+              var pre = code.parentNode;
+              return mermaid.render(id, code.textContent).then(function (result) {
+                var diagram = document.createElement('div');
+                diagram.className = 'mermaid-diagram';
+                diagram.innerHTML = result.svg;
+                pre.parentNode.replaceChild(diagram, pre);
+              }, function (error) {
+                var stray = document.getElementById('d' + id);
+                if (stray) {
+                  stray.remove();
+                }
+                var note = document.createElement('p');
+                note.className = 'mermaid-error';
+                note.textContent = 'The diagram cannot be drawn: ' + ((error && error.message) || error);
+                pre.parentNode.insertBefore(note, pre.nextSibling);
+              });
+            })(blocks[i], 'mermaid-diagram-' + i));
+          }
+          Promise.all(drawn).then(function () {
+            if (typeof window.decaf4jScrollBack === 'number') {
+              window.scrollTo(window.scrollX, window.decaf4jScrollBack);
+            }
+          });
+        })();</script>""";
+
     private static void deleteTree(Path path) throws IOException {
         if (Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) {
             try (var entries = Files.list(path)) {
@@ -199,7 +273,10 @@ final class HtmlPreview extends JPanel {
             engine.getLoadWorker().stateProperty().addListener((_, _, state) -> {
                 if (state == Worker.State.SUCCEEDED) {
                     if (scrollBack > 0) {
-                        engine.executeScript("window.scrollTo(window.scrollX, " + scrollBack + ")");
+                        // Kept for the page's own scripts too: one that makes the page longer, as drawing diagrams
+                        // does, scrolls back again when it is done.
+                        engine.executeScript("window.decaf4jScrollBack = " + scrollBack + ";"
+                            + " window.scrollTo(window.scrollX, " + scrollBack + ")");
                     }
                     scrollBack = -1;
                     loads.incrementAndGet();
@@ -328,15 +405,29 @@ final class HtmlPreview extends JPanel {
             hr { border: 0; border-top: 1px solid %s; margin: 24px 0 }
             img { max-width: 100%% }
             li + li { margin-top: .25em }
+            .mermaid-diagram { margin: 0 0 16px; text-align: center; overflow: auto }
+            .mermaid-diagram svg { max-width: 100%% }
+            .mermaid-error { margin-top: -8px; color: %s; font-size: 86%% }
             """.formatted(Theme.scheme().isDark() ? "dark" : "light", css(background), css(foreground),
             Theme.interfaceFont().family(), border, css(Theme.color(Key.LINK)), Theme.editorFontChoice().family(), shade,
-            shade, muted, border, border, border);
+            shade, muted, border, border, border, muted);
+        var body = Markdown.toHtml(text);
+        var diagrams = "";
+        if (body.contains("class=\"language-mermaid\"")) {
+            var script = MERMAID_SCRIPT.get();
+            if (script.isPresent()) {
+                var font = ("\"" + Theme.interfaceFont().family() + "\", system-ui, sans-serif").replace("\\", "\\\\")
+                    .replace("'", "\\'").replace("<", "\\x3c");
+                diagrams = "<script src=\"" + script.get().toUri() + "\"></script>"
+                    + MERMAID.formatted(Theme.scheme().isDark(), "'" + font + "'");
+            }
+        }
         return """
             <!DOCTYPE html>
             <html><head><meta charset="utf-8"><base href="%s">%s<style>%s</style></head>
             <body><article>
-            %s</article></body></html>
-            """.formatted(folderUrl(), SAME_PAGE_LINKS, styles, Markdown.toHtml(text));
+            %s</article>%s</body></html>
+            """.formatted(folderUrl(), SAME_PAGE_LINKS, styles, body, diagrams);
     }
 
     /**
