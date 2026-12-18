@@ -143,4 +143,42 @@ public enum Dialect {
             case GENERIC -> null;
         };
     }
+
+    /**
+     * The statement that has the server stop this connection's statements after {@code seconds}, whether or not
+     * decaf4j is still there to cancel them; null when the dialect has no such setting. MySQL's limit holds for
+     * {@code SELECT}s only; MariaDB's and PostgreSQL's for every statement.
+     */
+    public String timeLimit(int seconds) {
+        return switch (this) {
+            case POSTGRESQL -> "SET statement_timeout = " + (seconds * 1000L);
+            case MYSQL -> "SET SESSION max_execution_time = " + (seconds * 1000L);
+            case MARIADB -> "SET SESSION max_statement_time = " + seconds;
+            case GENERIC -> null;
+        };
+    }
+
+    /**
+     * The query that gives the server's id for this connection, as its process list shows it; null when the dialect
+     * has none.
+     */
+    public String connectionIdQuery() {
+        return switch (this) {
+            case POSTGRESQL -> "SELECT pg_backend_pid()";
+            case MYSQL, MARIADB -> "SELECT CONNECTION_ID()";
+            case GENERIC -> null;
+        };
+    }
+
+    /**
+     * The statement that stops the statement another connection of the same user is running, leaving that connection
+     * open; null when the dialect has none.
+     */
+    public String stopStatementOf(long connectionId) {
+        return switch (this) {
+            case POSTGRESQL -> "SELECT pg_cancel_backend(" + connectionId + ")";
+            case MYSQL, MARIADB -> "KILL QUERY " + connectionId;
+            case GENERIC -> null;
+        };
+    }
 }

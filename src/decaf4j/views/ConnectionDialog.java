@@ -60,8 +60,8 @@ import javax.swing.table.DefaultTableModel;
  * buttons to add one for a kind of database, copy one or remove one, and the chosen one's settings on the right. The
  * General tab has the server's address, the user, the password and what is done with it (asked for each time, kept
  * until decaf4j closes, saved in the user's config folder, or none), the URL when the address is not enough, the driver,
- * and Test Connection; Options has SSL, the schema to start in, SQL to run on connecting, and read-only and production
- * marks; Driver Properties has whatever else the driver takes.
+ * and Test Connection; Options has SSL, the schema to start in, SQL to run on connecting, read-only and production
+ * marks, and the time limit a statement has; Driver Properties has whatever else the driver takes.
  */
 final class ConnectionDialog extends JDialog {
 
@@ -101,6 +101,7 @@ final class ConnectionDialog extends JDialog {
     private final JTextArea initSql = new JTextArea(4, 30);
     private final JCheckBox readOnly = new JCheckBox("Read-only: refuse statements that change data");
     private final JCheckBox production = new JCheckBox("Production: a red bar over its consoles, and asks before changing data");
+    private final JSpinner timeLimit = new JSpinner(new SpinnerNumberModel(ConnectionProfile.DEFAULT_TIME_LIMIT, 0, Integer.MAX_VALUE, 30));
     private final DefaultTableModel properties = new DefaultTableModel(new Object[] {"Property", "Value"}, 0);
     private final JPanel form = new JPanel(new BorderLayout());
     private final JLabel empty = new JLabel("Add a connection with + to start.", JLabel.CENTER);
@@ -247,6 +248,14 @@ final class ConnectionDialog extends JDialog {
         panel.row("Driver class:", driverClass);
         panel.row("", readOnly);
         panel.row("", production);
+        var limitRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        limitRow.add(timeLimit);
+        limitRow.add(new JLabel("  seconds, 0 for none"));
+        timeLimit.setToolTipText(
+            "<html>The server stops a statement that runs longer, even when decaf4j is no longer there to cancel it<br>"
+                + "(on MySQL, SELECTs only). Exports are under it too.</html>"
+        );
+        panel.row("Time limit:", limitRow);
         initSql.setLineWrap(true);
         Theme.followEditorFont(initSql);
         panel.row("Run on connecting:", new JScrollPane(initSql));
@@ -410,6 +419,7 @@ final class ConnectionDialog extends JDialog {
             initSql.setText(profile.initSql());
             readOnly.setSelected(profile.readOnly());
             production.setSelected(profile.production());
+            timeLimit.setValue(profile.timeLimit());
             properties.setRowCount(0);
             for (var entry : profile.properties().entrySet()) {
                 properties.addRow(new Object[] {entry.getKey(), entry.getValue()});
@@ -449,7 +459,8 @@ final class ConnectionDialog extends JDialog {
             initSql.getText(),
             schema.getText().strip(),
             readOnly.isSelected(),
-            production.isSelected()
+            production.isSelected(),
+            (int) timeLimit.getValue()
         );
     }
 
@@ -629,6 +640,7 @@ final class ConnectionDialog extends JDialog {
         fields.put("schema", schema);
         fields.put("readOnly", readOnly);
         fields.put("production", production);
+        fields.put("timeLimit", timeLimit);
         fields.put("test", test);
         fields.put("testResult", testResult);
         return fields;

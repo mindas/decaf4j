@@ -333,8 +333,9 @@ public final class DatabaseController {
     }
 
     /**
-     * The profile's link, connecting first when there is none, or connecting again when its connection was lost;
-     * null when it cannot be had (the failure is said). Runs on a background thread.
+     * The profile's link, connecting first when there is none, or connecting again when its connection was lost, and
+     * then stopping what the lost one may still be running on the server; null when it cannot be had (the failure is
+     * said). Runs on a background thread.
      */
     private Link link(String profileId) {
         var profile = profiles.byId(profileId);
@@ -357,6 +358,7 @@ public final class DatabaseController {
                 view.message("The connection to " + profile.displayName() + " was lost" + detail + "; connecting again");
                 var again = open(profile, link.password);
                 if (again != null) {
+                    again.statements.stopStatementOf(link.statements.connectionId());
                     return again;
                 }
             }
@@ -409,6 +411,12 @@ public final class DatabaseController {
                     links.put(profile.id(), link);
                     caches.remove(profile.id());
                     view.connected(profile, session.server());
+                    if (session.limitProblem() != null) {
+                        view.message(
+                            session.limitProblem() + ". On " + profile.displayName() +
+                                ", a statement decaf4j stops waiting for may go on running on the server."
+                        );
+                    }
                     return link;
                 } catch (SQLException e) {
                     if (refusedPassword(e) && (profile.passwordStorage() != PasswordStorage.NONE)) {
@@ -555,7 +563,7 @@ public final class DatabaseController {
             return List.of(refused);
         }
         return switch (run.kind()) {
-            case EXECUTE -> session.run(statement.text(), statement.parameters(), statement.values(), run.limit(), 0);
+            case EXECUTE -> session.run(statement.text(), statement.parameters(), statement.values(), run.limit());
             case EXPLAIN -> List.of(session.explain(statement.text(), statement.parameters(), statement.values(), false));
             case EXPLAIN_ANALYZE -> List.of(session.explain(statement.text(), statement.parameters(), statement.values(), true));
         };

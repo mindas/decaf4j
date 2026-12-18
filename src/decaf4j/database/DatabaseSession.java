@@ -10,6 +10,7 @@ import java.sql.Driver;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
+import java.sql.SQLTimeoutException;
 import java.sql.SQLWarning;
 import java.sql.Savepoint;
 import java.sql.Statement;
@@ -25,7 +26,9 @@ import java.util.regex.Pattern;
  * An open connection to a database, for one profile, running one statement at a time: others wait their turn. It runs
  * statements (with their parameters bound), explains them, and keeps the connection's transaction: in auto-commit each
  * statement is committed as it runs; otherwise changes wait for {@link #commit} or {@link #rollback}, and
- * {@link #hasPendingChanges} says some may. A statement running can be cancelled from another thread.
+ * {@link #hasPendingChanges} says some may. A statement running can be cancelled from another thread. The profile's
+ * time limit is set on the server as the connection opens, so a statement nobody waits for any more ends there even
+ * when decaf4j has gone; decaf4j also stops waiting for it a little later, for a server that has no such limit.
  *
  * <p>Identity class: it is a live connection, whose transaction and running statement change.
  */
@@ -34,6 +37,16 @@ public final class DatabaseSession implements AutoCloseable {
     private static final Pattern POSTGRESQL_POSITION = Pattern.compile("Position: (\\d+)");
     private static final Pattern MYSQL_NAMED = Pattern.compile("^(?:\\(conn=\\d+\\) )?(?:Unknown column|Table) '([^']+)'");
     private static final Pattern MYSQL_NEAR = Pattern.compile("near '(.*)' at line (\\d+)", Pattern.DOTALL);
+
+    /**
+     * How much longer than the server's time limit decaf4j waits for a statement before cancelling it itself, so the
+     * server's own message, which says which limit it was, is the one shown.
+     */
+    private static final int CLIENT_GRACE_SECONDS = 15;
+
+    private static final int MYSQL_TIME_LIMIT = 3024;
+    private static final int MARIADB_TIME_LIMIT = 1969;
+    private static final String POSTGRESQL_CANCELLED = "57014";
 
     private final ConnectionProfile profile;
     private final Connection connection;
@@ -44,6 +57,9 @@ public final class DatabaseSession implements AutoCloseable {
     private volatile Statement running;
     private volatile boolean cancelled;
     private volatile boolean pending;
+    private long connectionId = -1;
+    private boolean serverLimited;
+    private String limitProblem;
 
     private DatabaseSession(ConnectionProfile profile, Connection connection, Dialect dialect, String server, String driver) {
         this.profile = profile;
@@ -54,8 +70,9 @@ public final class DatabaseSession implements AutoCloseable {
     }
 
     /**
-     * Connects with a profile's driver and password (null or empty for none), read-only when the profile is, runs the
-     * profile's start-up SQL and goes to its schema.
+     * Connects with a profile's driver and password (null or empty for none), read-only when the profile is, sets the
+     * profile's time limit on the server, runs the profile's start-up SQL (which may change that limit) and goes to its
+     * schema.
      */
     public static DatabaseSession open(ConnectionProfile profile, Driver driver, String password) throws SQLException {
         var properties = new Properties();
@@ -83,6 +100,8 @@ public final class DatabaseSession implements AutoCloseable {
             if (profile.readOnly()) {
                 connection.setReadOnly(true);
             }
+            session.limitStatements();
+            session.connectionId = session.readConnectionId();
             for (var statement : SqlScript.of(profile.initSql(), dialect).statements()) {
                 try (var run = connection.createStatement()) {
                     run.execute(statement.text());
@@ -123,6 +142,20 @@ public final class DatabaseSession implements AutoCloseable {
         return driver;
     }
 
+    /**
+     * The server's id for this connection, as its process list shows it, or -1 when it could not be read.
+     */
+    public long connectionId() {
+        return connectionId;
+    }
+
+    /**
+     * Why the server would not take the profile's time limit, or null when it took it or none was asked for.
+     */
+    public String limitProblem() {
+        return limitProblem;
+    }
+
     Connection connection() {
         return connection;
     }
@@ -149,10 +182,10 @@ public final class DatabaseSession implements AutoCloseable {
 
     /**
      * Runs one statement, binding the values given for its parameters, and reads up to {@code limit} rows of each result
-     * it gives (a statement can give several, as a MySQL procedure does). A failure is an outcome, not an exception;
-     * so is a cancelled statement.
+     * it gives (a statement can give several, as a MySQL procedure does), within the profile's time limit. A failure is
+     * an outcome, not an exception; so is a cancelled statement.
      */
-    public List<Outcome> run(String statement, SqlParameters parameters, List<SqlParameters.Value> values, int limit, int timeoutSeconds) {
+    public List<Outcome> run(String statement, SqlParameters parameters, List<SqlParameters.Value> values, int limit) {
         lock.lock();
         var shown = parameters.isEmpty() ? statement : parameters.shown(values, dialect);
         var outcomes = new ArrayList<Outcome>();
@@ -165,9 +198,7 @@ public final class DatabaseSession implements AutoCloseable {
                 if (limit > 0) {
                     run.setMaxRows(limit + 1);
                 }
-                if (timeoutSeconds > 0) {
-                    run.setQueryTimeout(timeoutSeconds);
-                }
+                limitClient(run);
                 boolean results;
                 if (run instanceof PreparedStatement ready) {
                     parameters.bind(ready, values, dialect);
@@ -241,6 +272,7 @@ public final class DatabaseSession implements AutoCloseable {
                 var run = (explainParameters == null) ? connection.createStatement() : connection.prepareStatement(explainParameters.sql());
                 try (run) {
                     running = run;
+                    limitClient(run);
                     boolean results;
                     if (run instanceof PreparedStatement ready) {
                         explainParameters.bind(ready, values, dialect);
@@ -292,6 +324,7 @@ public final class DatabaseSession implements AutoCloseable {
             cancelled = false;
             try (var run = parameters.isEmpty() ? connection.createStatement() : connection.prepareStatement(parameters.sql())) {
                 running = run;
+                limitClient(run);
                 try {
                     // MySQL's Connector/J streams rows one at a time only when asked this way, instead of reading them
                     // all first; other drivers fetch in batches of the size given.
@@ -442,6 +475,85 @@ public final class DatabaseSession implements AutoCloseable {
 
     public boolean isRunning() {
         return running != null;
+    }
+
+    /**
+     * Stops the statement another connection of the same user may still be running on the server, as the connection
+     * this session replaced may be after its network went away: the server goes on with a statement until it has
+     * something to send, and a count sends nothing until it ends. True when the server was asked to; an id the server
+     * no longer knows is nothing to stop.
+     */
+    public boolean stopStatementOf(long otherConnectionId) {
+        var sql = (otherConnectionId < 0) ? null : dialect.stopStatementOf(otherConnectionId);
+        if (sql == null) {
+            return false;
+        }
+        lock.lock();
+        try (var run = connection.createStatement()) {
+            run.execute(sql);
+            return true;
+        } catch (SQLException _) {
+            return false;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Sets the profile's time limit on the server; when it cannot be, says why in {@link #limitProblem}.
+     */
+    private void limitStatements() {
+        var seconds = profile.timeLimit();
+        var sql = (seconds > 0) ? dialect.timeLimit(seconds) : null;
+        if (sql == null) {
+            if (seconds > 0) {
+                limitProblem = "decaf4j cannot set a time limit on this kind of server";
+            }
+            return;
+        }
+        try (var run = connection.createStatement()) {
+            run.execute(sql);
+            serverLimited = true;
+        } catch (SQLException e) {
+            var why = (e.getMessage() == null) ? e.toString() : e.getMessage().strip();
+            limitProblem = "The server would not take the time limit (" + why + ")";
+        }
+    }
+
+    private long readConnectionId() {
+        var query = dialect.connectionIdQuery();
+        if (query == null) {
+            return -1;
+        }
+        try (var run = connection.createStatement(); var rows = run.executeQuery(query)) {
+            return rows.next() ? rows.getLong(1) : -1;
+        } catch (SQLException _) {
+            return -1;
+        }
+    }
+
+    /**
+     * Has the driver cancel a statement a little after the server should have stopped it, or at the profile's limit
+     * when the server has none.
+     */
+    private void limitClient(Statement statement) throws SQLException {
+        var seconds = profile.timeLimit();
+        if (seconds > 0) {
+            statement.setQueryTimeout(serverLimited ? seconds + CLIENT_GRACE_SECONDS : seconds);
+        }
+    }
+
+    private boolean timedOut(Exception e) {
+        if (e instanceof SQLTimeoutException) {
+            return true;
+        }
+        if (!(e instanceof SQLException sql)) {
+            return false;
+        }
+        if (dialect == Dialect.POSTGRESQL) {
+            return POSTGRESQL_CANCELLED.equals(sql.getSQLState()) && serverLimited;
+        }
+        return (sql.getErrorCode() == MYSQL_TIME_LIMIT) || (sql.getErrorCode() == MARIADB_TIME_LIMIT);
     }
 
     public boolean isAutoCommit() {
@@ -600,6 +712,9 @@ public final class DatabaseSession implements AutoCloseable {
         var message = (e.getMessage() == null) ? e.toString() : e.getMessage();
         if (cancelled) {
             message = "Cancelled: " + message;
+        } else if (timedOut(e)) {
+            message = message.strip() + "\nStopped at the connection's time limit of " + profile.timeLimit() +
+                " seconds; it is set in the connection's Options.";
         }
         var sqlState = (e instanceof SQLException sql) ? sql.getSQLState() : null;
         var code = (e instanceof SQLException sql) ? sql.getErrorCode() : 0;

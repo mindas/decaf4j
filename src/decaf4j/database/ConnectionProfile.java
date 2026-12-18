@@ -17,7 +17,8 @@ import jdk.incubator.json.JsonValue;
  * address (as for {@link DatabaseKind#OTHER}, or a driver wrapper's URL). {@code initSql} runs each time it connects
  * (as {@code SET search_path = app}); {@code schema} is the schema or database consoles start in. A read-only profile
  * connects read-only and refuses statements that change anything; a production one is shown in red and asks before
- * running them. The password is never part of a profile.
+ * running them. {@code timeLimit} is how many seconds a statement may run before the server stops it, 0 for no limit;
+ * it guards against a query left running on a server after decaf4j has gone. The password is never part of a profile.
  *
  * <p>{@code id} names it for good, in saved passwords and in the files consoles are tied to, so it can be renamed.
  */
@@ -36,7 +37,14 @@ public value record ConnectionProfile(String id,
                                       String initSql,
                                       String schema,
                                       boolean readOnly,
-                                      boolean production) {
+                                      boolean production,
+                                      int timeLimit) {
+
+    /**
+     * The seconds a statement may run unless a profile says otherwise: long enough for real work, short enough that a
+     * query nobody waits for any more does not load a server for days.
+     */
+    public static final int DEFAULT_TIME_LIMIT = 300;
 
     public ConnectionProfile {
         id = blankTo(id, UUID.randomUUID().toString());
@@ -52,6 +60,7 @@ public value record ConnectionProfile(String id,
         properties = (properties == null) ? Map.of() : Map.copyOf(new TreeMap<>(properties));
         initSql = blankTo(initSql, "");
         schema = blankTo(schema, "");
+        timeLimit = Math.max(timeLimit, 0);
     }
 
     /**
@@ -74,7 +83,8 @@ public value record ConnectionProfile(String id,
             "",
             "",
             false,
-            false
+            false,
+            DEFAULT_TIME_LIMIT
         );
     }
 
@@ -137,7 +147,8 @@ public value record ConnectionProfile(String id,
             initSql,
             schema,
             readOnly,
-            production
+            production,
+            timeLimit
         );
     }
 
@@ -161,7 +172,8 @@ public value record ConnectionProfile(String id,
             initSql,
             schema,
             readOnly,
-            production
+            production,
+            timeLimit
         );
     }
 
@@ -187,6 +199,7 @@ public value record ConnectionProfile(String id,
         json.put("schema", JsonData.text(schema));
         json.put("readOnly", readOnly ? JsonBoolean.of(true) : null);
         json.put("production", production ? JsonBoolean.of(true) : null);
+        json.put("timeLimit", (timeLimit == DEFAULT_TIME_LIMIT) ? null : JsonNumber.of(timeLimit));
         return JsonData.object(json);
     }
 
@@ -216,7 +229,8 @@ public value record ConnectionProfile(String id,
             JsonData.string(json, "initSql", ""),
             JsonData.string(json, "schema", ""),
             JsonData.bool(json, "readOnly", false),
-            JsonData.bool(json, "production", false)
+            JsonData.bool(json, "production", false),
+            JsonData.integer(json, "timeLimit", DEFAULT_TIME_LIMIT)
         );
     }
 
