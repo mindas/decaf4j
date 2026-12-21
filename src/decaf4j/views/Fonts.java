@@ -58,6 +58,15 @@ final class Fonts {
     }
 
     /**
+     * Makes the fonts that come with decaf4j known to macOS, so that a letter they lack is drawn in a system font that
+     * has it; see {@link MacFonts}. Does nothing on other systems, where Java does that itself. Must be called before
+     * AWT starts.
+     */
+    static void registerWithSystem() {
+        MacFonts.register(BUNDLED_FOLDER, BUNDLED);
+    }
+
+    /**
      * The font the settings name, plain; in the family of {@code fallback} when the family named cannot be used.
      *
      * <p>It is a composite font, as FlatLaf's own are: a letter the family has no glyph for, such as a symbol drawn on

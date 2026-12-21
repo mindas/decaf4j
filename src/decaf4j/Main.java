@@ -54,6 +54,8 @@ public final class Main {
         // The name macOS shows in the menu bar, the Dock and the app switcher, which is "java" otherwise. Must also be
         // set before AWT starts; other systems ignore it.
         System.setProperty("apple.awt.application.name", "decaf4j");
+        // Before AWT lists the fonts.
+        Startup.registerFonts();
         if ((args.length == 3) && args[0].equals("--changes")) {
             // The project, and a window of the files that differ between REVISION and its working tree
             SwingUtilities.invokeLater(() -> start(new String[] {args[1]}).showChangesSince(args[2]));

@@ -14,6 +14,14 @@ public final class Startup {
     }
 
     /**
+     * Readies the fonts that come with decaf4j, before AWT starts: on macOS, they are made fonts of the system for
+     * decaf4j, so that the symbols macOS writes keys with are drawn rather than boxes.
+     */
+    public static void registerFonts() {
+        Fonts.registerWithSystem();
+    }
+
+    /**
      * Shows the decaf4j logo as the application's icon, in the macOS Dock and wherever else the desktop shows one in
      * place of Java's.
      */
