@@ -3107,7 +3107,7 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         var text = """
             <html><div style='text-align:center'>
             %s
-            <p>Java, with the understanding taken out.</p><br>
+            <p>An IDE for the agentic era.</p><br>
             <p>Open a folder: Ctrl+Shift+O &nbsp;&nbsp; Open a file: Ctrl+O</p><br>
             <p>Ctrl+click a name, or press Ctrl+B, to go to its declaration.<br>Alt+Left goes back.</p>
             </div></html>
