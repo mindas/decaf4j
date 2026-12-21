@@ -37,6 +37,8 @@ enum IdeAction {
 
     GO_TO_CLASS(Scope.MAIN, "navigate.goToClass", "Navigate", "Go to Class…", "ctrl N"),
     GO_TO_FILE(Scope.MAIN, "navigate.goToFile", "Navigate", "Go to File…", "ctrl shift N"),
+    // IntelliJ IDEA opens it with Shift pressed twice, which is no key a keymap can hold: the window watches for it.
+    SEARCH_EVERYWHERE(Scope.MAIN, "navigate.searchEverywhere", "Navigate", "Search Everywhere…"),
     GO_TO_DECLARATION(Scope.MAIN, "navigate.goToDeclaration", "Navigate", "Go to Declaration", "ctrl B"),
     GO_TO_IMPLEMENTATION(Scope.MAIN, "navigate.goToImplementation", "Navigate", "Go to Implementation(s)", "ctrl alt B"),
     GO_TO_SUPER_METHOD(Scope.MAIN, "navigate.goToSuperMethod", "Navigate", "Go to Super Method", "ctrl U"),

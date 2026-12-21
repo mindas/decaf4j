@@ -202,7 +202,7 @@ final class Icons {
             case TERMINAL_COPY -> COPY;
             case SETTINGS, PROJECT_SETTINGS, EDIT_CONFIGURATIONS -> SETTINGS;
             case EXIT -> EXIT;
-            case FIND, FIND_IN_FILES -> SEARCH;
+            case FIND, FIND_IN_FILES, SEARCH_EVERYWHERE -> SEARCH;
             case REPLACE, REPLACE_IN_FILES -> REPLACE;
             case FIND_NEXT, NEXT_RESULT -> DOWN;
             case FIND_PREVIOUS, PREVIOUS_RESULT -> UP;

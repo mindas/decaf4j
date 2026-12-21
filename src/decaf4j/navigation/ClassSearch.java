@@ -200,6 +200,28 @@ public final class ClassSearch {
     }
 
     /**
+     * Search Everywhere: the classes and the files that match what was typed, closest first, at most {@code limit} of
+     * them, each kind searched as Go to Class or Go to File searches it. A class comes before its own file when both
+     * match as closely, the name typed whole being the class's.
+     */
+    public static Result searchEverywhere(String query, List<Entry> entries, int limit) {
+        var classes = new ArrayList<Entry>();
+        var files = new ArrayList<Entry>();
+        for (var entry : entries) {
+            (entry instanceof ProjectFile ? files : classes).add(entry);
+        }
+        var foundClasses = search(query, classes, limit);
+        var foundFiles = searchFiles(query, files, limit);
+        var matches = new ArrayList<Match>(foundClasses.matches());
+        matches.addAll(foundFiles.matches());
+        matches.sort(CLOSEST_FIRST);
+        return new Result(
+            List.copyOf(matches.subList(0, Math.min(limit, matches.size()))),
+            foundClasses.total() + foundFiles.total()
+        );
+    }
+
+    /**
      * Where Go to File opens the file found: the line, and the column, typed at the end of what was typed, counted
      * from 1 there and from 0 in the position; null when no line was typed.
      */

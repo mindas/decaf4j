@@ -388,6 +388,8 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
     private GoToPopup classPopup;
     private String lastFileQuery = "";
     private GoToPopup filePopup;
+    private String lastEverywhereQuery = "";
+    private GoToPopup everywherePopup;
     private GoToLinePopup linePopup;
     private FindInFilesDialog.Options lastFindInFiles = FindInFilesDialog.Options.DEFAULT;
     private FindInFilesDialog findInFilesDialog;
@@ -405,7 +407,13 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         // Agents in decaf4j's terminals drive it through these tools; started with the first window.
         AgentTools.start();
         setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
+        var doubleShift = DoubleShift.install(this, this::searchEverywhere);
         addWindowListener(new WindowAdapter() {
+            @Override
+            public void windowClosed(WindowEvent event) {
+                doubleShift.remove();
+            }
+
             @Override
             public void windowOpened(WindowEvent event) {
                 pipeline = pipelineName(getGraphicsConfiguration());
@@ -2084,6 +2092,54 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
     }
 
     /**
+     * Opens Search Everywhere, which Shift pressed twice opens too: the project's classes and files at once, starting
+     * from the editor's selection when it is a name, else from what was typed last time.
+     */
+    void searchEverywhere() {
+        var root = project.root();
+        if (root == null) {
+            showMessage("Open a project folder first: File › Open Folder…");
+            return;
+        }
+        var text = lastEverywhereQuery;
+        var tab = activeTab();
+        if ((tab != null) && tab.editor().hasSelection()) {
+            var selected = tab.editor().selectedTextOrWord().strip();
+            if (selected.matches("[\\w$.\\-/:]+")) {
+                text = selected;
+            }
+        }
+        var source = new GoToPopup.Source() {
+            @Override
+            public List<ClassSearch.Entry> entries(boolean wider, BooleanSupplier cancelled) throws IOException {
+                var entries = new ArrayList<>(navigation.classes(root, wider));
+                entries.addAll(navigation.files(root, wider, cancelled));
+                return entries;
+            }
+
+            @Override
+            public void open(ClassSearch.Entry entry, String query) {
+                if (entry instanceof ClassSearch.ProjectFile(var file, _, _)) {
+                    openFound(file, ClassSearch.position(query));
+                } else {
+                    navigation.goToClass(entry);
+                }
+            }
+        };
+        var popup = new GoToPopup(this, GoToPopup.Kind.EVERYWHERE, source, text);
+        popup.addWindowListener(new WindowAdapter() {
+            @Override
+            public void windowClosed(WindowEvent event) {
+                lastEverywhereQuery = popup.field().getText();
+            }
+        });
+        everywherePopup = popup;
+        // A window that does not take the focus when shown (as in tests) opens its popup the same way.
+        popup.setAutoRequestFocus(isAutoRequestFocus());
+        popup.ask();
+    }
+
+    /**
      * Opens a file Go to File found, at the position typed, or where its caret is when it is open already, remembering
      * where the caret was for going back.
      */
@@ -2136,6 +2192,13 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
      */
     GoToPopup filePopup() {
         return filePopup;
+    }
+
+    /**
+     * The Search Everywhere popup opened last, for tests.
+     */
+    GoToPopup everywherePopup() {
+        return everywherePopup;
     }
 
     private void goToDeclarationAtCaret() {
@@ -3212,6 +3275,7 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         edit.add(item(IdeAction.EDITOR_ONLY, () -> showPreview(false)));
         edit.add(item(IdeAction.PREVIEW_ONLY, () -> showPreview(true)));
         var navigate = new JMenu("Navigate");
+        navigate.add(item(IdeAction.SEARCH_EVERYWHERE, this::searchEverywhere));
         navigate.add(item(IdeAction.GO_TO_CLASS, this::goToClass));
         navigate.add(item(IdeAction.GO_TO_FILE, this::goToFile));
         navigate.add(item(IdeAction.GO_TO_DECLARATION, this::goToDeclarationAtCaret));

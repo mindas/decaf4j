@@ -43,8 +43,10 @@ import javax.swing.event.DocumentListener;
  * as it is typed with the letters that matched in bold and where each is in grey. Up and Down choose one, Enter or a
  * click opens it, Escape closes. The project's classes are searched, and with "Include libraries", or the Go to Class
  * key pressed again, those of its libraries and the JDK too; likewise the project's files, and with "Include ignored
- * folders", or the Go to File key again, those of its build output and dependencies too. Files are listed in the
- * background, as a project's folders can hold many.
+ * folders", or the Go to File key again, those of its build output and dependencies too. Search Everywhere, which
+ * Shift pressed twice opens, finds classes and files at once, with an icon telling which is which, and widens to all
+ * of those with "Include non-project items" or Shift pressed twice again. Files are listed in the background, as a
+ * project's folders can hold many.
  */
 final class GoToPopup extends JDialog {
 
@@ -78,6 +80,17 @@ final class GoToPopup extends JDialog {
             "file",
             "files",
             "in the project and its ignored folders"
+        ),
+        EVERYWHERE(
+            "Search Everywhere",
+            "Classes and Files",
+            "Include non-project items",
+            IdeAction.SEARCH_EVERYWHERE,
+            "Libraries, the JDK and ignored folders too: press Shift twice",
+            "Type part of a class's or a file's name: SetDia finds SettingsDialog, IF.java finds IdeFrame.java",
+            "class or file",
+            "classes and files",
+            "in the project, its libraries, the JDK and its ignored folders"
         );
 
         private final String title;
@@ -134,6 +147,11 @@ final class GoToPopup extends JDialog {
     private final JLabel status = new JLabel(" ");
 
     /**
+     * Shift pressed twice in Search Everywhere, which widens it; null in the other popups.
+     */
+    private final DoubleShift doubleShift;
+
+    /**
      * Counts the lists asked for, so a list that comes after a newer one was asked for (or after the popup closed) is
      * dropped.
      */
@@ -175,7 +193,7 @@ final class GoToPopup extends JDialog {
             field.requestFocusInWindow();
         });
         list.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
-        list.setCellRenderer(new MatchRenderer());
+        list.setCellRenderer(new MatchRenderer(kind == Kind.EVERYWHERE));
         list.setFocusable(false);
         list.addMouseListener(new MouseAdapter() {
             @Override
@@ -188,6 +206,7 @@ final class GoToPopup extends JDialog {
             }
         });
         bindKeys();
+        doubleShift = (kind == Kind.EVERYWHERE) ? DoubleShift.install(this, this::toggleLibraries) : null;
         addWindowFocusListener(new WindowAdapter() {
             @Override
             public void windowLostFocus(WindowEvent event) {
@@ -212,6 +231,9 @@ final class GoToPopup extends JDialog {
     @Override
     public void dispose() {
         generation.incrementAndGet();
+        if (doubleShift != null) {
+            doubleShift.remove();
+        }
         super.dispose();
     }
 
@@ -339,12 +361,11 @@ final class GoToPopup extends JDialog {
             status.setText("Listing the project's files…");
             return;
         }
-        ClassSearch.Result result;
-        if (kind == Kind.FILE) {
-            result = ClassSearch.searchFiles(field.getText(), entries, LIMIT);
-        } else {
-            result = ClassSearch.search(field.getText(), entries, LIMIT);
-        }
+        var result = switch (kind) {
+            case CLASS -> ClassSearch.search(field.getText(), entries, LIMIT);
+            case FILE -> ClassSearch.searchFiles(field.getText(), entries, LIMIT);
+            case EVERYWHERE -> ClassSearch.searchEverywhere(field.getText(), entries, LIMIT);
+        };
         model.addAll(result.matches());
         if (!model.isEmpty()) {
             list.setSelectedIndex(0);
@@ -425,10 +446,22 @@ final class GoToPopup extends JDialog {
      */
     private static final class MatchRenderer extends DefaultListCellRenderer {
 
+        /**
+         * Whether each match shows an icon telling a class from a file, where both are listed.
+         */
+        private final boolean icons;
+
+        MatchRenderer(boolean icons) {
+            this.icons = icons;
+        }
+
         @Override
         public Component getListCellRendererComponent(JList<?> list, Object value, int index, boolean selected, boolean focused) {
             super.getListCellRendererComponent(list, "", index, selected, focused);
             if (value instanceof ClassSearch.Match match) {
+                if (icons) {
+                    setIcon((match.entry() instanceof ClassSearch.ProjectFile(var file, _, _)) ? Icons.forFile(file) : Icons.CLASS);
+                }
                 var name = match.entry().name();
                 var bold = new HashSet<>(match.positions());
                 var html = new StringBuilder("<html><nobr>");
