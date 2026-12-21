@@ -73,12 +73,13 @@ public final class NavigationController {
     }
 
     /**
-     * The files Go to File searches: the project's, with their folders relative to {@code root}, and with
-     * {@code withIgnored} those of the folders the project tree leaves out too. Stops early when {@code cancelled}
-     * says so.
+     * The files Go to File searches: the project's, with their folders relative to {@code root}, with
+     * {@code withIgnored} those of the folders the project tree leaves out too, and with {@code withWorktrees} those of
+     * the git worktrees inside it. Stops early when {@code cancelled} says so.
      */
-    public List<ClassSearch.Entry> files(Path root, boolean withIgnored, BooleanSupplier cancelled) throws IOException {
-        return ClassSearch.files(root, ProjectFiles.list(root, withIgnored, cancelled));
+    public List<ClassSearch.Entry> files(Path root, boolean withIgnored, boolean withWorktrees, BooleanSupplier cancelled)
+            throws IOException {
+        return ClassSearch.files(root, ProjectFiles.list(root, withIgnored, withWorktrees, cancelled));
     }
 
     /**

@@ -8,6 +8,7 @@ import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Dimension;
+import java.awt.FlowLayout;
 import java.awt.Window;
 import java.awt.event.ActionEvent;
 import java.awt.event.KeyEvent;
@@ -45,8 +46,10 @@ import javax.swing.event.DocumentListener;
  * key pressed again, those of its libraries and the JDK too; likewise the project's files, and with "Include ignored
  * folders", or the Go to File key again, those of its build output and dependencies too. Search Everywhere, which
  * Shift pressed twice opens, finds classes and files at once, with an icon telling which is which, and widens to all
- * of those with "Include non-project items" or Shift pressed twice again. Files are listed in the background, as a
- * project's folders can hold many.
+ * of those with "Include non-project items" or Shift pressed twice again. Where files are searched, "Exclude
+ * worktrees", on at first, leaves out the git worktrees inside the project, such as .claude/worktrees: each is a copy
+ * of the project, whose files would bury its own. Files are listed in the background, as a project's folders can hold
+ * many.
  */
 final class GoToPopup extends JDialog {
 
@@ -126,11 +129,12 @@ final class GoToPopup extends JDialog {
 
     /**
      * Where the classes or files come from, and what opening one does. For files, {@code entries} is called on a
-     * background thread, and should stop early when {@code cancelled} says so.
+     * background thread, and should stop early when {@code cancelled} says so; {@code withWorktrees} says whether the
+     * files of the git worktrees inside the project are wanted.
      */
     interface Source {
 
-        List<ClassSearch.Entry> entries(boolean wider, BooleanSupplier cancelled) throws Exception;
+        List<ClassSearch.Entry> entries(boolean wider, boolean withWorktrees, BooleanSupplier cancelled) throws Exception;
 
         /**
          * Opens what was chosen; {@code query} is what was typed, which for a file may end with a line to open it at.
@@ -144,6 +148,11 @@ final class GoToPopup extends JDialog {
     private final DefaultListModel<ClassSearch.Match> model = new DefaultListModel<>();
     private final JList<ClassSearch.Match> list = new JList<>(model);
     private final JCheckBox libraries;
+
+    /**
+     * "Exclude worktrees", where files are searched; null in Go to Class.
+     */
+    private final JCheckBox noWorktrees;
     private final JLabel status = new JLabel(" ");
 
     /**
@@ -168,6 +177,7 @@ final class GoToPopup extends JDialog {
         this.kind = kind;
         this.source = source;
         libraries = new JCheckBox(kind.wider);
+        noWorktrees = (kind == Kind.CLASS) ? null : new JCheckBox("Exclude worktrees", true);
         setUndecorated(true);
         layOut();
         field.setText(text);
@@ -192,6 +202,12 @@ final class GoToPopup extends JDialog {
             load();
             field.requestFocusInWindow();
         });
+        if (noWorktrees != null) {
+            noWorktrees.addActionListener(_ -> {
+                load();
+                field.requestFocusInWindow();
+            });
+        }
         list.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         list.setCellRenderer(new MatchRenderer(kind == Kind.EVERYWHERE));
         list.setFocusable(false);
@@ -269,7 +285,8 @@ final class GoToPopup extends JDialog {
 
     private Listing list(boolean wider, BooleanSupplier cancelled) {
         try {
-            return new Listing(source.entries(wider, cancelled), null);
+            var withWorktrees = (noWorktrees != null) && !noWorktrees.isSelected();
+            return new Listing(source.entries(wider, withWorktrees, cancelled), null);
         } catch (Exception e) {
             return new Listing(List.of(), "Cannot list the " + kind.many + ": " + e.getMessage());
         }
@@ -295,7 +312,14 @@ final class GoToPopup extends JDialog {
         top.add(title, BorderLayout.WEST);
         libraries.setFocusable(false);
         Keymap.tooltip(libraries, kind.action, kind.widerTip, " again");
-        top.add(libraries, BorderLayout.EAST);
+        var boxes = new JPanel(new FlowLayout(FlowLayout.RIGHT, 12, 0));
+        if (noWorktrees != null) {
+            noWorktrees.setFocusable(false);
+            noWorktrees.setToolTipText("Leave out the git worktrees inside the project, such as .claude/worktrees");
+            boxes.add(noWorktrees);
+        }
+        boxes.add(libraries);
+        top.add(boxes, BorderLayout.EAST);
         top.add(field, BorderLayout.SOUTH);
         var scroll = new JScrollPane(list);
         scroll.setPreferredSize(new Dimension(0, 300));
@@ -410,6 +434,13 @@ final class GoToPopup extends JDialog {
 
     JCheckBox librariesBox() {
         return libraries;
+    }
+
+    /**
+     * "Exclude worktrees", or null in Go to Class, for tests.
+     */
+    JCheckBox worktreesBox() {
+        return noWorktrees;
     }
 
     String status() {

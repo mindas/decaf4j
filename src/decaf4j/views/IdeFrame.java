@@ -2025,7 +2025,7 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         }
         var source = new GoToPopup.Source() {
             @Override
-            public List<ClassSearch.Entry> entries(boolean withLibraries, BooleanSupplier cancelled) {
+            public List<ClassSearch.Entry> entries(boolean withLibraries, boolean withWorktrees, BooleanSupplier cancelled) {
                 return navigation.classes(root, withLibraries);
             }
 
@@ -2067,8 +2067,9 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         }
         var source = new GoToPopup.Source() {
             @Override
-            public List<ClassSearch.Entry> entries(boolean withIgnored, BooleanSupplier cancelled) throws IOException {
-                return navigation.files(root, withIgnored, cancelled);
+            public List<ClassSearch.Entry> entries(boolean withIgnored, boolean withWorktrees, BooleanSupplier cancelled)
+                    throws IOException {
+                return navigation.files(root, withIgnored, withWorktrees, cancelled);
             }
 
             @Override
@@ -2111,9 +2112,10 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         }
         var source = new GoToPopup.Source() {
             @Override
-            public List<ClassSearch.Entry> entries(boolean wider, BooleanSupplier cancelled) throws IOException {
+            public List<ClassSearch.Entry> entries(boolean wider, boolean withWorktrees, BooleanSupplier cancelled)
+                    throws IOException {
                 var entries = new ArrayList<>(navigation.classes(root, wider));
-                entries.addAll(navigation.files(root, wider, cancelled));
+                entries.addAll(navigation.files(root, wider, withWorktrees, cancelled));
                 return entries;
             }
 

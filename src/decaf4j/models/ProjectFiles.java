@@ -1,6 +1,7 @@
 package decaf4j.models;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -48,6 +49,16 @@ public final class ProjectFiles {
      * passed over.
      */
     public static List<Path> list(Path root, boolean withIgnored, BooleanSupplier cancelled) throws IOException {
+        return list(root, withIgnored, true, cancelled);
+    }
+
+    /**
+     * The files of a project as {@link #list(Path, boolean, BooleanSupplier)} gives them, and without
+     * {@code withWorktrees} none of the git worktrees inside it, such as those agents keep in {@code .claude/worktrees}:
+     * each is a whole copy of the project, and a few of them would fill the list before the project's own files.
+     */
+    public static List<Path> list(Path root, boolean withIgnored, boolean withWorktrees, BooleanSupplier cancelled)
+            throws IOException {
         var files = new ArrayList<Path>();
         Files.walkFileTree(root, new SimpleFileVisitor<>() {
             @Override
@@ -60,7 +71,7 @@ public final class ProjectFiles {
                 }
                 var name = dir.getFileName().toString();
                 var leftOut = isIgnored(dir) || name.equals(ProjectFolder.NAME);
-                if (name.equals(".git") || (leftOut && !withIgnored)) {
+                if (name.equals(".git") || (leftOut && !withIgnored) || (!withWorktrees && isWorktree(dir))) {
                     return FileVisitResult.SKIP_SUBTREE;
                 }
                 return FileVisitResult.CONTINUE;
@@ -80,6 +91,23 @@ public final class ProjectFiles {
             }
         });
         return files;
+    }
+
+    /**
+     * Tells whether a folder is a git worktree linked to a repository: its {@code .git} is a file naming a folder in
+     * the repository's {@code .git/worktrees}. A submodule's names one in {@code .git/modules}, and is not one.
+     */
+    public static boolean isWorktree(Path dir) {
+        var git = dir.resolve(".git");
+        if (!Files.isRegularFile(git)) {
+            return false;
+        }
+        try (var lines = Files.lines(git)) {
+            var first = lines.findFirst().orElse("").strip();
+            return first.startsWith("gitdir:") && first.replace('\\', '/').contains("/worktrees/");
+        } catch (IOException | UncheckedIOException e) {
+            return false;
+        }
     }
 
     /**
