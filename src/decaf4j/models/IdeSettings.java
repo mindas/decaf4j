@@ -60,7 +60,9 @@ import jdk.incubator.json.JsonValue;
  * {@code "reopenTabs": false} when a project's terminal tabs are not to be opened again with it ({@link Terminals}), and
  * {@code "agentsInEditor": false} when agents' terminals open in the Terminal tool window rather than among the editor's
  * tabs.
- * {@code system} holds {@code "confirmExit": false} when decaf4j ends without asking first.
+ * {@code system} holds {@code "confirmExit": false} when decaf4j ends without asking first, and
+ * {@code "reopenProjects": "last"} or {@code "none"} when it starts with only the project used last of those open when it
+ * ended, or with none ({@link ReopenProjects}).
  * {@code background} turns kinds of background work ({@link Work}) off in every project, by their keys
  * ({@code "gitStatus": false}), unless a project's settings turn them on; only the work turned off is written.
  * {@code preview} says an HTML or Markdown file opens showing its page rather than its source: the user's last choice
@@ -75,6 +77,7 @@ public value record IdeSettings(String colorScheme,
                                 boolean reopenTerminals,
                                 boolean agentsInEditor,
                                 boolean confirmExit,
+                                ReopenProjects reopenProjects,
                                 boolean preview,
                                 Set<Work> workOff) {
 
@@ -94,9 +97,45 @@ public value record IdeSettings(String colorScheme,
         true,
         true,
         true,
+        ReopenProjects.ALL,
         false,
         Set.of()
     );
+
+    /**
+     * Which projects open when decaf4j starts with none named: those open when it last ended, as in IntelliJ IDEA; only
+     * the one used last of them; or none.
+     */
+    public enum ReopenProjects {
+        ALL("all"),
+        LAST("last"),
+        NONE("none");
+
+        private final String key;
+
+        ReopenProjects(String key) {
+            this.key = key;
+        }
+
+        /**
+         * The choice's name in {@code settings.json}.
+         */
+        public String key() {
+            return key;
+        }
+
+        /**
+         * The choice a name gives, or ALL when it names none.
+         */
+        public static ReopenProjects byKey(String key) {
+            for (var choice : values()) {
+                if (choice.key.equals(key)) {
+                    return choice;
+                }
+            }
+            return ALL;
+        }
+    }
 
     /**
      * A font as the settings name it: a family, and a size in points from {@link #MIN_SIZE} to {@link #MAX_SIZE}, a
@@ -148,6 +187,7 @@ public value record IdeSettings(String colorScheme,
         editorFont = withDefaults(editorFont, DEFAULT_EDITOR_FONT);
         javaStyle = (javaStyle == null) ? JavaCodeStyle.DEFAULT : javaStyle;
         importStyle = (importStyle == null) ? ImportStyle.DEFAULT : importStyle;
+        reopenProjects = (reopenProjects == null) ? ReopenProjects.ALL : reopenProjects;
         var sorted = new TreeMap<String, List<String>>();
         for (var entry : keymap.entrySet()) {
             sorted.put(entry.getKey(), List.copyOf(entry.getValue()));
@@ -192,6 +232,7 @@ public value record IdeSettings(String colorScheme,
             reopenTerminals,
             agentsInEditor,
             confirmExit,
+            reopenProjects,
             preview,
             workOff
         );
@@ -208,6 +249,7 @@ public value record IdeSettings(String colorScheme,
             reopenTerminals,
             agentsInEditor,
             confirmExit,
+            reopenProjects,
             preview,
             workOff
         );
@@ -224,6 +266,7 @@ public value record IdeSettings(String colorScheme,
             reopenTerminals,
             agentsInEditor,
             confirmExit,
+            reopenProjects,
             preview,
             workOff
         );
@@ -240,6 +283,7 @@ public value record IdeSettings(String colorScheme,
             reopenTerminals,
             agentsInEditor,
             confirmExit,
+            reopenProjects,
             preview,
             workOff
         );
@@ -256,6 +300,7 @@ public value record IdeSettings(String colorScheme,
             reopenTerminals,
             agentsInEditor,
             confirmExit,
+            reopenProjects,
             preview,
             workOff
         );
@@ -272,6 +317,7 @@ public value record IdeSettings(String colorScheme,
             reopenTerminals,
             agentsInEditor,
             confirmExit,
+            reopenProjects,
             preview,
             workOff
         );
@@ -288,6 +334,7 @@ public value record IdeSettings(String colorScheme,
             reopen,
             agentsInEditor,
             confirmExit,
+            reopenProjects,
             preview,
             workOff
         );
@@ -304,6 +351,7 @@ public value record IdeSettings(String colorScheme,
             reopenTerminals,
             inEditor,
             confirmExit,
+            reopenProjects,
             preview,
             workOff
         );
@@ -320,6 +368,24 @@ public value record IdeSettings(String colorScheme,
             reopenTerminals,
             agentsInEditor,
             confirm,
+            reopenProjects,
+            preview,
+            workOff
+        );
+    }
+
+    public IdeSettings withReopenProjects(ReopenProjects choice) {
+        return new IdeSettings(
+            colorScheme,
+            keymap,
+            interfaceFont,
+            editorFont,
+            javaStyle,
+            importStyle,
+            reopenTerminals,
+            agentsInEditor,
+            confirmExit,
+            choice,
             preview,
             workOff
         );
@@ -336,6 +402,7 @@ public value record IdeSettings(String colorScheme,
             reopenTerminals,
             agentsInEditor,
             confirmExit,
+            reopenProjects,
             showPreview,
             workOff
         );
@@ -370,6 +437,7 @@ public value record IdeSettings(String colorScheme,
             reopenTerminals,
             agentsInEditor,
             confirmExit,
+            reopenProjects,
             preview,
             off
         );
@@ -408,8 +476,12 @@ public value record IdeSettings(String colorScheme,
         terminal.put("agentsInEditor", agentsInEditor ? null : JsonBoolean.of(false));
         var terminalJson = JsonData.object(terminal);
         json.put("terminal", terminalJson.asMap().isEmpty() ? null : terminalJson);
-        // Left out when exiting is confirmed, as it is by default.
-        json.put("system", confirmExit ? null : JsonData.object(Map.of("confirmExit", JsonBoolean.of(false))));
+        // Each left out when it is the default: exiting confirmed, every project open at the end opened again.
+        var system = new LinkedHashMap<String, JsonValue>();
+        system.put("confirmExit", confirmExit ? null : JsonBoolean.of(false));
+        system.put("reopenProjects", (reopenProjects == ReopenProjects.ALL) ? null : JsonData.text(reopenProjects.key()));
+        var systemJson = JsonData.object(system);
+        json.put("system", systemJson.asMap().isEmpty() ? null : systemJson);
         // Only the work turned off, left out when none is.
         var background = new LinkedHashMap<String, JsonValue>();
         for (var work : workOff) {
@@ -450,6 +522,7 @@ public value record IdeSettings(String colorScheme,
             JsonData.bool(JsonData.member(json, "terminal"), "reopenTabs", true),
             JsonData.bool(JsonData.member(json, "terminal"), "agentsInEditor", true),
             JsonData.bool(JsonData.member(json, "system"), "confirmExit", true),
+            ReopenProjects.byKey(JsonData.string(JsonData.member(json, "system"), "reopenProjects", "")),
             JsonData.bool(editor, "preview", false),
             workOff(JsonData.members(json, "background"))
         );

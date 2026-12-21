@@ -4,6 +4,7 @@ import com.google.common.html.HtmlEscapers;
 import decaf4j.models.Document;
 import decaf4j.models.IdeSettings;
 import decaf4j.models.IdeSettings.FontChoice;
+import decaf4j.models.IdeSettings.ReopenProjects;
 import decaf4j.models.Pos;
 import decaf4j.models.Work;
 import decaf4j.views.ColorScheme.Group;
@@ -142,6 +143,15 @@ final class SettingsDialog extends JDialog {
     private final ImportsPage importsPage;
     private final JList<String> pages = new JList<>(new String[] {EDITOR_COLOURS, FONTS, KEYMAP, CODE_STYLE, IMPORTS, TERMINAL, BACKGROUND, SYSTEM});
     private final JCheckBox confirmExit = new JCheckBox("Confirm before exiting decaf4j");
+
+    /**
+     * Which projects open at the start, in the order of {@link ReopenProjects}.
+     */
+    private final JComboBox<String> reopenProjects = new JComboBox<>(new String[] {
+        "The projects that were open when it ended",
+        "Only the project used last",
+        "No project"
+    });
     private final Map<Work, JCheckBox> workBoxes = new EnumMap<>(Work.class);
     private final JTextField setupCommand = new JTextField();
     private final JCheckBox reopenTerminals = new JCheckBox("Open a project's terminal tabs again when it opens again");
@@ -224,6 +234,7 @@ final class SettingsDialog extends JDialog {
         reopenTerminals.setSelected(settings.reopenTerminals());
         agentsInEditor.setSelected(settings.agentsInEditor());
         confirmExit.setSelected(settings.confirmExit());
+        reopenProjects.setSelectedIndex(settings.reopenProjects().ordinal());
         for (var work : Work.switchables()) {
             workBoxes.put(work, new JCheckBox(work.label(), settings.runs(work)));
         }
@@ -363,6 +374,10 @@ final class SettingsDialog extends JDialog {
         return confirmExit;
     }
 
+    JComboBox<String> reopenProjectsBox() {
+        return reopenProjects;
+    }
+
     /**
      * Shows a page, as clicking its name in the list on the left does.
      */
@@ -453,7 +468,8 @@ final class SettingsDialog extends JDialog {
                 .withImportStyle(importsPage.style())
                 .withReopenTerminals(reopenTerminals.isSelected())
                 .withAgentsInEditor(agentsInEditor.isSelected())
-                .withConfirmExit(confirmExit.isSelected());
+                .withConfirmExit(confirmExit.isSelected())
+                .withReopenProjects(ReopenProjects.values()[reopenProjects.getSelectedIndex()]);
             for (var entry : workBoxes.entrySet()) {
                 settings = settings.withWork(entry.getKey(), entry.getValue().isSelected());
             }
@@ -656,19 +672,37 @@ final class SettingsDialog extends JDialog {
     }
 
     /**
-     * The System page: whether decaf4j asks before it ends, as IntelliJ IDEA's System Settings have it.
+     * The System page: whether decaf4j asks before it ends, and which projects it opens when it starts, as IntelliJ
+     * IDEA's System Settings have them.
      */
     private JComponent systemPage() {
         var hint = new JLabel("""
             <html>When on, File › Exit and closing the last window ask first whether decaf4j should end, saying how many
             terminals are still running. Choosing <i>Don't ask again</i> there turns this off.</html>""");
         hint.setForeground(Theme.hint());
-        var page = new JPanel(new BorderLayout(0, 8));
+        var reopenRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        reopenRow.add(new JLabel("When decaf4j starts, open: "));
+        reopenRow.add(reopenProjects);
+        var reopenHint = new JLabel("""
+            <html>The project used last is the one whose window was in front last. Projects named when decaf4j is started
+            are opened instead, whatever this says.</html>""");
+        reopenHint.setForeground(Theme.hint());
+        var choices = new JPanel(new GridBagLayout());
+        var at = new GridBagConstraints();
+        at.gridx = 0;
+        at.fill = GridBagConstraints.HORIZONTAL;
+        at.weightx = 1;
+        at.anchor = GridBagConstraints.NORTHWEST;
+        at.insets = new Insets(0, 0, 8, 0);
+        choices.add(confirmExit, at);
+        choices.add(hint, at);
+        at.insets = new Insets(8, 0, 8, 0);
+        choices.add(reopenRow, at);
+        at.insets = new Insets(0, 0, 8, 0);
+        choices.add(reopenHint, at);
+        var page = new JPanel(new BorderLayout());
         page.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
-        page.add(confirmExit, BorderLayout.NORTH);
-        var text = new JPanel(new BorderLayout());
-        text.add(hint, BorderLayout.NORTH);
-        page.add(text, BorderLayout.CENTER);
+        page.add(choices, BorderLayout.NORTH);
         return page;
     }
 

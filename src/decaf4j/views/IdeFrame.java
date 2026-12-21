@@ -43,6 +43,7 @@ import decaf4j.models.DiskState;
 import decaf4j.models.Document;
 import decaf4j.models.FileSearch;
 import decaf4j.models.IdeSettings;
+import decaf4j.models.IdeSettings.ReopenProjects;
 import decaf4j.models.Library;
 import decaf4j.models.Location;
 import decaf4j.models.Pos;
@@ -206,6 +207,12 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
      * the event dispatch thread.
      */
     private static boolean exiting;
+
+    /**
+     * The project whose window came to the front last, so a window coming to the front again does not write the list of
+     * recent projects again.
+     */
+    private static Path lastUsed;
 
     /**
      * File › Open Recent, filled in each time it opens, as another window may have opened a project since.
@@ -435,6 +442,7 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
                 git.refresh();
                 checkDisk();
                 worktreesPanel.windowActivated();
+                noteUsed();
             }
 
             @Override
@@ -745,13 +753,44 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
     }
 
     /**
-     * Opens the projects that were open when decaf4j last ended, the first in {@code first} and the others in windows of
-     * their own, each with the files it had open; those whose folder is gone are skipped. Returns false when none was
-     * opened.
+     * Opens the projects that were open when decaf4j last ended, as the IDE settings say: all of them, only the one used
+     * last, or none ({@link ReopenProjects}). The first opens in {@code first} and the others in windows of their own,
+     * each with the files it had open; those whose folder is gone are skipped. Returns false when none was opened.
      */
     public static boolean restoreSession(IdeFrame first) {
+        ReopenProjects which;
+        try {
+            which = IdeSettings.load().reopenProjects();
+        } catch (IOException | RuntimeException _) {
+            which = ReopenProjects.ALL;
+        }
+        return restoreSession(first, which);
+    }
+
+    /**
+     * Opens the projects that were open when decaf4j last ended, as {@code which} says; those it leaves closed are not
+     * opened again at the next start either.
+     */
+    static boolean restoreSession(IdeFrame first, ReopenProjects which) {
+        var recent = RecentProjects.load();
+        var folders = switch (which) {
+            case ALL -> recent.open();
+            case LAST -> usedLast(recent);
+            case NONE -> List.<Path>of();
+        };
+        if (which != ReopenProjects.ALL) {
+            updateRecentProjects(now -> {
+                var kept = now;
+                for (var folder : now.open()) {
+                    if (!folders.contains(folder)) {
+                        kept = kept.withClosed(folder);
+                    }
+                }
+                return kept;
+            });
+        }
         var opened = false;
-        for (var folder : RecentProjects.load().open()) {
+        for (var folder : folders) {
             if (!Files.isDirectory(folder)) {
                 continue;
             }
@@ -763,6 +802,32 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
             opened = true;
         }
         return opened;
+    }
+
+    /**
+     * The project used last of those open when decaf4j ended, as a list of it alone, or none when none of their folders
+     * is there: the first of them in the recent projects, which are in the order they were last used.
+     */
+    private static List<Path> usedLast(RecentProjects recent) {
+        for (var folder : recent.projects()) {
+            if (recent.open().contains(folder) && Files.isDirectory(folder)) {
+                return List.of(folder);
+            }
+        }
+        return recent.open().reversed().stream().filter(Files::isDirectory).limit(1).toList();
+    }
+
+    /**
+     * Puts this window's project first among the recent projects, as the one used last, when its window comes to the
+     * front; not while decaf4j ends, as windows come to the front only because others close.
+     */
+    private void noteUsed() {
+        var root = project.root();
+        if (exiting || (root == null) || root.equals(lastUsed)) {
+            return;
+        }
+        lastUsed = root;
+        updateRecentProjects(recent -> recent.open().contains(root) ? recent.withOpened(root) : recent);
     }
 
     /**
