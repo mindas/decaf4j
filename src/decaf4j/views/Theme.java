@@ -172,7 +172,13 @@ final class Theme {
         editorChoice = nextEditorFont;
         editorFont = null;
         // Put among the developer's defaults, which a look does not override, so FlatLaf takes it over the system font.
-        UIManager.put("defaultFont", new FontUIResource(Fonts.font(nextInterfaceFont, IdeSettings.DEFAULT_INTERFACE_FONT)));
+        var font = Fonts.font(nextInterfaceFont, IdeSettings.DEFAULT_INTERFACE_FONT);
+        UIManager.put("defaultFont", new FontUIResource(font));
+        // Menus write their shortcuts in a font that has the symbols macOS writes keys with, which Roboto lacks.
+        var keys = new FontUIResource(Fonts.forKeys(font));
+        for (var menu : List.of("Menu", "MenuItem", "CheckBoxMenuItem", "RadioButtonMenuItem")) {
+            UIManager.put(menu + ".acceleratorFont", keys);
+        }
     }
 
     private static void checkInstalled(FontChoice font, FontChoice fallback, List<String> problems) {

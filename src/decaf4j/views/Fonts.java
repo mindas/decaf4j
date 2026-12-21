@@ -4,6 +4,8 @@ import decaf4j.models.IdeSettings.FontChoice;
 import java.awt.Font;
 import java.awt.FontFormatException;
 import java.awt.GraphicsEnvironment;
+import java.awt.event.InputEvent;
+import java.awt.event.KeyEvent;
 import java.awt.font.FontRenderContext;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -70,6 +72,51 @@ final class Fonts {
         var family = (font == null) ? Font.DIALOG : font.getName();
         // Derived, so the font is not a UIResource that a look would take as its own and replace.
         return StyleContext.getDefaultStyleContext().getFont(family, Font.PLAIN, choice.size()).deriveFont((float) choice.size());
+    }
+
+    /**
+     * The fonts tried, in turn, for keys an interface font cannot draw: macOS's own interface font, then Dialog, the
+     * system font Java has everywhere.
+     */
+    private static final List<String> KEY_FAMILIES = List.of(".AppleSystemUIFont", Font.DIALOG);
+
+    /**
+     * Keys as this system writes them in menus: every modifier, and the keys whose names may be symbols. macOS writes
+     * them as symbols, such as ⌘ ⇧ ⌥ ⌃ and arrows, which Roboto has none of.
+     */
+    private static final LazyConstant<String> KEY_TEXT = LazyConstant.of(Fonts::keyText);
+
+    /**
+     * The font to write keys in, as menus show their shortcuts: {@code font} when it can draw them all, else, at its
+     * size, a system font that can. A font decaf4j registered itself, as Roboto, falls back to no other font for a
+     * glyph it lacks on macOS, whose Dialog is no composite font that Java could lend glyphs from.
+     */
+    static Font forKeys(Font font) {
+        var text = KEY_TEXT.get();
+        if (font.canDisplayUpTo(text) < 0) {
+            return font;
+        }
+        for (var family : KEY_FAMILIES) {
+            var candidate = new Font(family, Font.PLAIN, font.getSize()).deriveFont(font.getSize2D());
+            if (candidate.canDisplayUpTo(text) < 0) {
+                return candidate;
+            }
+        }
+        return font;
+    }
+
+    private static String keyText() {
+        var all = InputEvent.SHIFT_DOWN_MASK | InputEvent.CTRL_DOWN_MASK | InputEvent.ALT_DOWN_MASK
+            | InputEvent.META_DOWN_MASK | InputEvent.ALT_GRAPH_DOWN_MASK;
+        var text = new StringBuilder(InputEvent.getModifiersExText(all));
+        for (var key : new int[] {
+            KeyEvent.VK_UP, KeyEvent.VK_DOWN, KeyEvent.VK_LEFT, KeyEvent.VK_RIGHT, KeyEvent.VK_ENTER, KeyEvent.VK_ESCAPE,
+            KeyEvent.VK_BACK_SPACE, KeyEvent.VK_DELETE, KeyEvent.VK_TAB, KeyEvent.VK_SPACE, KeyEvent.VK_PAGE_UP,
+            KeyEvent.VK_PAGE_DOWN, KeyEvent.VK_HOME, KeyEvent.VK_END, KeyEvent.VK_BACK_QUOTE
+        }) {
+            text.append(KeyEvent.getKeyText(key));
+        }
+        return text.toString();
     }
 
     /**
