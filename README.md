@@ -41,7 +41,7 @@ To open something specific:
 ```sh
 ./run.sh ~/projects/foo                            # open a folder as the project
 ./run.sh ~/projects/foo/pom.xml                    # the same, from its build file
-./run.sh --diff LEFT RIGHT                         # compare two files
+./run.sh --diff LEFT RIGHT                         # compare two files, and edit the right one
 ./run.sh --merge BASE OURS THEIRS --output FILE    # three-way merge
 ```
 

@@ -1,11 +1,13 @@
 package decaf4j;
 
 import decaf4j.mcp.McpBridge;
-import decaf4j.views.DiffFrame;
+import decaf4j.views.DiffTool;
 import decaf4j.views.IdeFrame;
 import decaf4j.views.MergeFrame;
 import decaf4j.views.Startup;
 import decaf4j.views.Version;
+import java.awt.Desktop;
+import java.awt.desktop.QuitStrategy;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.io.IOException;
@@ -22,7 +24,7 @@ import javax.swing.SwingUtilities;
  * standalone diff or merge tool, as git's difftool and mergetool use it:
  *
  * <pre>
- *   --diff LEFT RIGHT
+ *   --diff LEFT RIGHT                           (RIGHT can be edited and saved)
  *   --merge BASE OURS THEIRS [--output FILE]    (the result goes to OURS unless --output names a file)
  * </pre>
  *
@@ -111,12 +113,16 @@ public final class Main {
 
     private static void startTool(String[] args) {
         Startup.setAppIcon();
+        if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.APP_QUIT_STRATEGY)) {
+            // On macOS, Quit closes the window, which asks about changes not saved, rather than ending at once.
+            Desktop.getDesktop().setQuitStrategy(QuitStrategy.CLOSE_ALL_WINDOWS);
+        }
         for (var problem : Startup.applySettings()) {
             System.err.println("decaf4j: " + problem);
         }
         try {
             if (args[0].equals("--diff") && (args.length == 3)) {
-                var frame = new DiffFrame(Version.read("Left", path(args[1])), Version.read("Right", path(args[2])));
+                var frame = new DiffTool(path(args[1]), path(args[2])).frame();
                 frame.addWindowListener(new WindowAdapter() {
                     @Override
                     public void windowClosed(WindowEvent event) {

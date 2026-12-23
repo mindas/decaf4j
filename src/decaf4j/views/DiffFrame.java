@@ -21,6 +21,7 @@ import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import javax.swing.AbstractAction;
 import javax.swing.BorderFactory;
@@ -47,7 +48,8 @@ import javax.swing.WindowConstants;
  * <p>A side that is a file as it is now (the working tree, the editor's text) can be edited in the window, as in
  * IntelliJ IDEA: it is the document of the file's editor tab, so an edit made here is made in the editor, the
  * differences follow the text as it is typed, and Save saves the file. An edit not saved stays in the tab when the
- * window closes. The other sides, a revision, the index or a file elsewhere, are read-only.
+ * window closes. The other sides, a revision, the index or a file elsewhere, are read-only. Without the IDE, {@link
+ * DiffTool} saves the file and asks about an edit not saved when the window closes.
  */
 public final class DiffFrame extends JFrame {
 
@@ -64,9 +66,10 @@ public final class DiffFrame extends JFrame {
     }
 
     /**
-     * A file edited in the diff: {@code document} is its editor tab's, and {@code save} saves the tab.
+     * A file edited in the diff: {@code document} is its editor tab's and {@code save} saves the tab, or without the IDE
+     * they are {@link DiffTool}'s. {@code tooltip} says over its title where edits go.
      */
-    public value record Editable(String label, Path path, Document document, Runnable save) implements Side {
+    public value record Editable(String label, Path path, Document document, Runnable save, String tooltip) implements Side {
     }
 
     /**
@@ -138,6 +141,11 @@ public final class DiffFrame extends JFrame {
     private int current = -1;
 
     /**
+     * Asked before the user closes the window, which stays open when it says no.
+     */
+    private BooleanSupplier mayClose = () -> true;
+
+    /**
      * Whether the caret F7 and Shift+F7 go from is the right side's: the side last focused, the right one at first.
      */
     private boolean caretOnRight = true;
@@ -160,12 +168,17 @@ public final class DiffFrame extends JFrame {
         super(Windows.configuration());
         this.files = files;
         fileIndex = index;
-        setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
+        setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
         setIconImages(Logo.icons());
         add(toolBar(), BorderLayout.NORTH);
         show(first);
         bindKeys();
         addWindowListener(new WindowAdapter() {
+            @Override
+            public void windowClosing(WindowEvent event) {
+                close();
+            }
+
             @Override
             public void windowClosed(WindowEvent event) {
                 savedCheck.stop();
@@ -175,6 +188,19 @@ public final class DiffFrame extends JFrame {
         setSize(1400, 900);
         Windows.centreOnOpener(this);
         SwingUtilities.invokeLater(() -> enter(true));
+    }
+
+    /**
+     * Has {@code mayClose} asked whenever the user closes the window, by its button or the key.
+     */
+    void askBeforeClosing(BooleanSupplier mayClose) {
+        this.mayClose = mayClose;
+    }
+
+    private void close() {
+        if (mayClose.getAsBoolean()) {
+            dispose();
+        }
     }
 
     /**
@@ -273,10 +299,7 @@ public final class DiffFrame extends JFrame {
             case Fixed(var version) -> {
                 yield new DiffPane(version.title(), version.path().toString(), Document.fromText(version.text()), version.path(), false);
             }
-            case Editable(_, var path, var document, _) -> {
-                var tooltip = path + " — editable: edits are made in the file's editor tab, and Save saves the file";
-                yield new DiffPane(title(side), tooltip, document, path, true);
-            }
+            case Editable(_, var path, var document, _, var tooltip) -> new DiffPane(title(side), tooltip, document, path, true);
         };
     }
 
@@ -291,7 +314,7 @@ public final class DiffFrame extends JFrame {
     private static String name(Side side) {
         return switch (side) {
             case Fixed(var version) -> version.title();
-            case Editable(var label, var path, _, _) -> label + " — " + path.getFileName();
+            case Editable(var label, var path, _, _, _) -> label + " — " + path.getFileName();
         };
     }
 
@@ -461,7 +484,7 @@ public final class DiffFrame extends JFrame {
         var actions = new EnumMap<IdeAction, Runnable>(IdeAction.class);
         actions.put(IdeAction.NEXT_CHANGE, this::next);
         actions.put(IdeAction.PREVIOUS_CHANGE, this::previous);
-        actions.put(IdeAction.CLOSE_DIFF, this::dispose);
+        actions.put(IdeAction.CLOSE_DIFF, this::close);
         // Bound whatever is shown: a file stepped on to may be editable. With nothing edited it saves nothing.
         actions.put(IdeAction.SAVE, this::save);
         bindActions(getRootPane(), actions);

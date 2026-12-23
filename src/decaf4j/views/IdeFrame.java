@@ -2745,7 +2745,8 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         var path = file.toAbsolutePath().normalize();
         var tab = Files.isRegularFile(path) ? openFile(path, false) : null;
         if ((tab != null) && tab.editor().isEditable()) {
-            return new DiffFrame.Editable(label, path, tab.document(), () -> saveAndSay(tab));
+            var tooltip = path + " — editable: edits are made in the file's editor tab, and Save saves the file";
+            return new DiffFrame.Editable(label, path, tab.document(), () -> saveAndSay(tab), tooltip);
         }
         if (tab != null) {
             return new DiffFrame.Fixed(editorVersion(tab));
