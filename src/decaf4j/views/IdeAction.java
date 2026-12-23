@@ -127,6 +127,10 @@ enum IdeAction {
     WORKTREES_PANEL(Scope.MAIN, "window.worktreesPanel", "Window", "Worktrees Tool Window", "ctrl alt shift A"),
     AGENT_NEEDING_YOU(Scope.MAIN, "window.agentNeedingYou", "Window", "Go to Terminal That Needs You", "alt shift W"),
     // IntelliJ IDEA's Activity Monitor (Help › Diagnostic Tools) has no key.
+    PROFILE_THREADS(Scope.MAIN, "profile.threads", "Profile", "Threads of a Running Program…"),
+    PROFILE_MEMORY(Scope.MAIN, "profile.memory", "Profile", "Memory Snapshot of a Running Program…"),
+    PROFILE_OPEN(Scope.MAIN, "profile.open", "Profile", "Open Snapshot or Thread Dump…"),
+
     ACTIVITY_MONITOR(Scope.MAIN, "window.activityMonitor", "Window", "Activity Monitor"),
 
     HIDE_TOOL_WINDOW(Scope.MAIN, "window.hideToolWindow", "Window", "Hide Active Tool Window", "shift ESCAPE"),

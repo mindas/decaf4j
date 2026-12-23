@@ -52,6 +52,7 @@ public enum Work {
     ),
     SEARCH("search", "Find in Files", null),
     RUNS("runs", "Runs and debugging", null),
+    PROFILING("profiling", "Profiler", null),
     TERMINALS("terminals", "Terminals", null);
 
     private final String key;

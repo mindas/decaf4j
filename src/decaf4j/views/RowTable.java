@@ -5,7 +5,10 @@ import java.awt.event.ActionEvent;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -14,11 +17,13 @@ import javax.swing.JPopupMenu;
 import javax.swing.JTable;
 import javax.swing.KeyStroke;
 import javax.swing.ListSelectionModel;
+import javax.swing.SwingConstants;
 import javax.swing.table.AbstractTableModel;
+import javax.swing.table.DefaultTableCellRenderer;
 
 /**
  * A read-only table of records, one per row, with columns given as functions of a record. Double-click or Enter
- * activates a row; right-click selects it and shows a menu.
+ * activates a row; right-click selects it and shows a menu; a click on a heading sorts, where {@link #sortBy} lets it.
  */
 final class RowTable<T> extends JTable {
 
@@ -30,7 +35,15 @@ final class RowTable<T> extends JTable {
 
     private final List<Column<T>> columns;
     private final Model model = new Model();
+    private final Map<Integer, Comparator<T>> orders = new HashMap<>();
     private List<T> rows = List.of();
+
+    /**
+     * The order the user chose by a click on a heading, or null for the order the rows are given in.
+     */
+    private Comparator<T> order;
+    private int sortedColumn = -1;
+    private boolean descending;
 
     RowTable(List<Column<T>> columns) {
         this.columns = List.copyOf(columns);
@@ -50,9 +63,48 @@ final class RowTable<T> extends JTable {
         }
     }
 
+    /**
+     * Has a click on a column's heading sort the rows by it, the largest first, and another click turn them round.
+     */
+    void sortBy(int column, Comparator<T> order) {
+        if (orders.isEmpty()) {
+            getTableHeader().addMouseListener(new MouseAdapter() {
+                @Override
+                public void mouseClicked(MouseEvent event) {
+                    sortByColumn(columnAtPoint(event.getPoint()));
+                }
+            });
+        }
+        orders.put(column, order);
+    }
+
+    private void sortByColumn(int column) {
+        var chosen = orders.get(column);
+        if (chosen == null) {
+            return;
+        }
+        if (sortedColumn == column) {
+            descending = !descending;
+        } else {
+            sortedColumn = column;
+            descending = true;
+        }
+        order = descending ? chosen.reversed() : chosen;
+        setRows(rows);
+    }
+
+    /**
+     * Shows a column's values at the right, as numbers are.
+     */
+    void alignRight(int column) {
+        var renderer = new DefaultTableCellRenderer();
+        renderer.setHorizontalAlignment(SwingConstants.RIGHT);
+        getColumnModel().getColumn(column).setCellRenderer(renderer);
+    }
+
     void setRows(List<T> newRows) {
         var keep = selected();
-        rows = List.copyOf(newRows);
+        rows = (order == null) ? List.copyOf(newRows) : newRows.stream().sorted(order).toList();
         model.fireTableDataChanged();
         if (keep != null) {
             var index = rows.indexOf(keep);

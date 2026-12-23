@@ -55,6 +55,7 @@ import decaf4j.models.Workspace;
 import decaf4j.navigation.ClassSearch;
 import decaf4j.navigation.LibraryIndex;
 import decaf4j.navigation.Resolver;
+import decaf4j.profile.StackLine;
 import decaf4j.run.ConsoleLinks;
 import decaf4j.run.JavaFiles;
 import decaf4j.run.Launch;
@@ -256,6 +257,7 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
     private final RunController runs = new RunController(new RunView());
     private final RunPanel runPanel = new RunPanel(new ConsoleActions(), new Debugging());
     private final SearchController searches = new SearchController();
+    private final ProfilerTool profiler = new ProfilerTool(this, new ProfilerHost());
     private final DiskController disks = new DiskController();
     private final ProjectWatcher watcher = new ProjectWatcher(this::projectChanged);
     private final JavaController java = new JavaController(project.index(), build::libraries, CacheFolder.of("java-signatures"));
@@ -1223,10 +1225,14 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
 
     /**
      * Opens a file in a tab, or finds its tab if it is already open; with {@code select}, the tab is chosen and takes
-     * the keyboard. Returns null when the file cannot be read.
+     * the keyboard. Returns null when the file cannot be read, or is a heap dump, which opens in a window of its own.
      */
     private EditorTab openFile(Path file, boolean select) {
         var path = file.toAbsolutePath().normalize();
+        if (ProfilerTool.isHeapDump(path)) {
+            profiler.openHeap(path);
+            return null;
+        }
         for (var i = 0; i < tabs.getTabCount(); i++) {
             if ((tabs.getComponentAt(i) instanceof EditorTab tab) && tab.path().equals(path)) {
                 if (select) {
@@ -3394,6 +3400,7 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         bar.add(gitMenu());
         bar.add(buildMenu());
         bar.add(runMenu());
+        bar.add(profileMenu());
         bar.add(databaseMenu());
         var window = new JMenu("Window");
         window.add(item(IdeAction.PROJECT_PANEL, this::toggleProjectPanel));
@@ -3531,6 +3538,55 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         @Override
         public EditorTab openFile(Path file) {
             return IdeFrame.this.openFile(file);
+        }
+    }
+
+    private JMenu profileMenu() {
+        var menu = new JMenu("Profile");
+        menu.add(item(IdeAction.PROFILE_THREADS, profiler::chooseForThreads));
+        menu.add(item(IdeAction.PROFILE_MEMORY, profiler::chooseForMemory));
+        menu.addSeparator();
+        menu.add(item(IdeAction.PROFILE_OPEN, profiler::chooseFile));
+        return menu;
+    }
+
+    /**
+     * Shows in the editor what the profiler's windows name.
+     */
+    private final class ProfilerHost implements HeapFrame.Host {
+
+        @Override
+        public void openLine(StackLine line) {
+            if (line.file() == null) {
+                showMessage("No source found for " + line);
+                return;
+            }
+            var path = new ConsoleLinks.ClassLine(line.className(), line.file(), line.line()).sourcePath();
+            var file = sourceOf(new Frame(0, line.className(), "", path, line.line()));
+            if (file == null) {
+                showMessage("No source found for " + line);
+                return;
+            }
+            show(new Location(file, new Pos(Math.max(0, line.line() - 1), 0)));
+            toFront();
+        }
+
+        @Override
+        public void openClass(String className) {
+            var path = className.replaceFirst("[$/].*", "").replace('.', '/') + ".java";
+            var file = sourceOf(new Frame(0, className, "", path, 1));
+            if (file == null) {
+                showMessage("No source found for " + className);
+                return;
+            }
+            var name = className.substring(Math.max(className.lastIndexOf('.'), className.lastIndexOf('$')) + 1);
+            var place = project.index().lookup(name).stream()
+                .filter(symbol -> symbol.file().equals(file))
+                .findFirst()
+                .map(symbol -> new Pos(symbol.line(), symbol.column()))
+                .orElse(new Pos(0, 0));
+            show(new Location(file, place));
+            toFront();
         }
     }
 

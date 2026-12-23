@@ -48,6 +48,20 @@ To open something specific:
 With several monitors, the window opens on the one your terminal is on. On macOS or Wayland, or without `xprop` and
 `xwininfo`, it opens on the one the mouse pointer is on.
 
+### Profiling a running program
+
+The **Profile** menu works on any JVM you run (Java 11 or newer), whether or not decaf4j started it, with no flags or agent:
+
+- **Threads of a Running Program** shows what each thread does second by second, with its CPU and stack. Click the
+  timeline to see an earlier moment. **Locks** shows who holds up whom, and deadlocks.
+- **Memory Snapshot of a Running Program** writes the heap to an `.hprof` file and opens it: likely leaks, classes, the
+  objects that keep the most in memory, duplicate strings, and why an object is in memory. The program stands still while
+  the file is written. The file holds whatever the program had in memory, passwords included, so take care where it goes.
+- **Open Snapshot or Thread Dump** opens an `.hprof` file, or a text file with `jstack` or `jcmd Thread.print` output in it.
+
+Reading a snapshot takes about 10 seconds and up to twice the file's size in memory for each gigabyte. That memory is not
+part of the Java heap, so `-Xmx` doesn't limit it. Virtual threads that are waiting are not listed among the threads.
+
 ### As a Mac app (Dock, Spotlight, Finder)
 
 You can't keep the window that `./run.sh` opens in the Dock: macOS sees it as `java`, so the pinned icon opens

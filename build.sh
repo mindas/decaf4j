@@ -97,9 +97,11 @@ JAVAC_FLAGS=(--release 28 --enable-preview --add-modules jdk.incubator.json "${J
 # javac's own task class is opened to decaf4j, so it can have javac analyse the file being edited and not every file
 # that file needs, which in a large project takes seconds (decaf4j.analysis.JavaAnalyzer). The terminal calls the C
 # library through the JDK's foreign function API to make a pseudo-terminal (decaf4j.terminal.Pty), which needs native
-# access, as do JavaFX's native libraries.
+# access, as do JavaFX's native libraries. The attach API's internals are opened so the profiler can run jcmd's commands in
+# another JVM without starting jcmd each second (decaf4j.profile.JavaProcess).
 JAVA_FLAGS=(--enable-preview --add-modules jdk.incubator.json --add-exports jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED
-    "${JAVAFX_FLAGS[@]}" --enable-native-access=ALL-UNNAMED,javafx.graphics,javafx.media,javafx.web)
+    --add-exports jdk.attach/sun.tools.attach=ALL-UNNAMED "${JAVAFX_FLAGS[@]}"
+    --enable-native-access=ALL-UNNAMED,javafx.graphics,javafx.media,javafx.web)
 
 # Compiling takes seconds, so out/ is rebuilt only when what it is built from changed: every file in src/ and
 # resources/ (by content, so a file put back with an old time still counts), the jars, the JDK, the flags and this
