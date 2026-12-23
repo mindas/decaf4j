@@ -8,6 +8,7 @@ import decaf4j.models.LineComments;
 import decaf4j.models.Pos;
 import decaf4j.syntax.Brackets;
 import decaf4j.syntax.Highlighter;
+import decaf4j.syntax.Language;
 import decaf4j.views.ColorScheme.Key;
 import java.awt.BasicStroke;
 import java.awt.Color;
@@ -195,6 +196,11 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
     private boolean bracketsStale = true;
 
     /**
+     * What is shown of folded imports, before the box that stands for the rest.
+     */
+    private static final String IMPORT = "import";
+
+    /**
      * The blocks folded, and which rows the lines shown are on; nothing is folded unless the editor is foldable.
      */
     private final Folds folds;
@@ -209,7 +215,7 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
             maxVisualColumns = Math.max(maxVisualColumns, visualColumn(document.line(line), Integer.MAX_VALUE));
         }
         // Added as a listener before the editor, so the folds have followed an edit before the editor asks about rows.
-        folds = new Folds(document, TAB_SIZE);
+        folds = new Folds(document, TAB_SIZE, highlighter.language() == Language.JAVA);
         lastPreferredSize = getPreferredSize();
         setOpaque(true);
         setFocusable(true);
@@ -386,7 +392,7 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
         }
         var start = folds.foldAround(caret.line());
         if (start < 0) {
-            host.showMessage("There is no block to fold here: a block is a line followed by lines indented deeper");
+            host.showMessage("There is no block to fold here: a block is a line followed by lines indented deeper, or Java imports");
             return;
         }
         afterFolding(start);
@@ -404,6 +410,15 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
     void foldAll() {
         if (foldable) {
             folds.foldAll();
+            afterFolding(-1);
+        }
+    }
+
+    /**
+     * Folds the imports of a Java file, as when it opens.
+     */
+    void foldImports() {
+        if (foldable && folds.foldImports()) {
             afterFolding(-1);
         }
     }
@@ -432,18 +447,41 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
 
     /**
      * Keeps the caret and the selection's anchor on lines shown after folding: a hidden one moves to the end of the
-     * line of the fold that hides it.
+     * line of the fold that hides it, as does one on the part of an import that folding hides.
      */
     private void afterFolding(int start) {
         if (folds.isHidden(anchor.line())) {
             var line = folds.lineAtRow(folds.rowOf(anchor.line()));
-            anchor = new Pos(line, document.line(line).length());
+            anchor = shownEnd(line);
+        } else {
+            anchor = Pos.min(anchor, shownEnd(anchor.line()));
         }
         foldsChanged();
         if (folds.isHidden(caret.line())) {
             var line = (start >= 0) ? start : folds.lineAtRow(folds.rowOf(caret.line()));
-            moveCaret(new Pos(line, document.line(line).length()), hasSelection());
+            moveCaret(shownEnd(line), hasSelection());
+        } else if (shownEnd(caret.line()).isBefore(caret)) {
+            moveCaret(shownEnd(caret.line()), hasSelection());
         }
+    }
+
+    /**
+     * The part of a line that is shown: all of it, but for folded imports only the word {@code import} of the first,
+     * as the box after it stands for what they all import.
+     */
+    private String shownText(int line) {
+        var text = document.line(line);
+        if (!folds.isFoldedImports(line)) {
+            return text;
+        }
+        return text.substring(0, text.indexOf(IMPORT) + IMPORT.length());
+    }
+
+    /**
+     * Where the caret is at the end of what is shown of a line.
+     */
+    private Pos shownEnd(int line) {
+        return new Pos(line, shownText(line).length());
     }
 
     /**
@@ -948,7 +986,7 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
         var line = folds.lineAtRow(firstRow);
         for (var row = firstRow; (row <= lastRow) && (line < document.lineCount()); row++, line = folds.nextShown(line)) {
             var top = row * lineHeight;
-            var text = document.line(line);
+            var text = shownText(line);
             var background = (decorations == null) ? null : decorations.background(line);
             if (background == null) {
                 background = lineBackgrounds.apply(line);
@@ -971,7 +1009,15 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
             if (hasSelection && (line >= selectionStart.line()) && (line <= selectionEnd.line())) {
                 paintSelection(g, line, text, top, selectionStart, selectionEnd);
             }
-            paintText(g, line, text, top + baselineOffset, clip.x, clip.x + clip.width);
+            if (folds.isFoldedImports(line)) {
+                // The line's text is drawn whole, and cut off where the box follows.
+                var cut = (Graphics2D) g.create();
+                cut.clipRect(clip.x, top, Math.round(xForColumn(text, text.length())) - clip.x, lineHeight);
+                paintText(cut, line, document.line(line), top + baselineOffset, clip.x, clip.x + clip.width);
+                cut.dispose();
+            } else {
+                paintText(g, line, text, top + baselineOffset, clip.x, clip.x + clip.width);
+            }
             paintSquiggles(g, line, text, top);
             if (folds.isFolded(line)) {
                 paintPlaceholder(g, line, text, top);
@@ -1013,6 +1059,24 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
         g.setColor(Theme.color(Key.LINE_NUMBER));
         g.draw(box);
         g.drawString("…", box.x + advance, top + baselineOffset);
+        if (hidesError(line, text.length())) {
+            g.setColor(underline(Severity.ERROR));
+            paintWave(g, box.x, box.x + box.width, top + lineHeight - 3);
+        }
+    }
+
+    /**
+     * Whether an error is underlined in what the fold at a line hides, from {@code column} of the line on.
+     */
+    private boolean hidesError(int line, int column) {
+        var from = new Pos(line, column);
+        var to = new Pos(folds.end(line) + 1, 0);
+        for (var squiggle : squiggles) {
+            if ((squiggle.severity() == Severity.ERROR) && !squiggle.start().isBefore(from) && squiggle.start().isBefore(to)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void paintSpans(Graphics2D g, int line, String text, int top) {
@@ -1351,7 +1415,7 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
     private Pos posAt(Point point) {
         var line = lineAtY(point.y);
         var visual = (point.x - LEFT_PADDING) / advance;
-        return new Pos(line, columnForVisual(document.line(line), visual));
+        return new Pos(line, columnForVisual(shownText(line), visual));
     }
 
     /**
@@ -1362,7 +1426,7 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
         if (line < 0) {
             return null;
         }
-        var text = document.line(line);
+        var text = shownText(line);
         var visual = (point.x - LEFT_PADDING) / advance;
         var current = 0;
         for (var i = 0; i < text.length(); i++) {
@@ -1431,7 +1495,12 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
     private void moveCaret(Pos pos, boolean select, boolean resetPreferredColumn) {
         caret = document.clamp(pos);
         bracketsStale = true;
-        if (folds.reveal(caret.line())) {
+        var unfolded = folds.reveal(caret.line());
+        if (shownEnd(caret.line()).isBefore(caret)) {
+            // Among what a folded import hides.
+            unfolded |= folds.unfold(caret.line());
+        }
+        if (unfolded) {
             foldsChanged();
         }
         if (!select) {
@@ -1472,10 +1541,10 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
             if (previous < 0) {
                 return;
             }
-            moveCaret(new Pos(previous, document.line(previous).length()), select);
+            moveCaret(shownEnd(previous), select);
             return;
         }
-        if (column > document.line(line).length()) {
+        if (column > shownText(line).length()) {
             var next = folds.nextShown(line);
             if (next >= document.lineCount()) {
                 return;
@@ -1492,7 +1561,7 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
         }
         var row = Math.max(0, Math.min(folds.rowCount() - 1, folds.rowOf(caret.line()) + lines));
         var target = folds.lineAtRow(row);
-        var column = columnForVisual(document.line(target), preferredVisualColumn);
+        var column = columnForVisual(shownText(target), preferredVisualColumn);
         moveCaret(new Pos(target, column), select, false);
     }
 
@@ -1503,7 +1572,7 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
 
     private void moveWord(int direction, boolean select) {
         var line = caret.line();
-        var text = document.line(line);
+        var text = shownText(line);
         var i = caret.column();
         if (direction < 0) {
             if (i == 0) {
@@ -1555,7 +1624,7 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
     }
 
     private void moveEnd(boolean select) {
-        moveCaret(new Pos(caret.line(), document.line(caret.line()).length()), select);
+        moveCaret(shownEnd(caret.line()), select);
     }
 
     private void selectWord(Pos pos) {
@@ -1911,7 +1980,7 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
                     return;
                 }
                 var pos = posAt(event.getPoint());
-                if (folds.isFolded(pos.line()) && placeholder(pos.line(), document.line(pos.line())).contains(event.getPoint())) {
+                if (folds.isFolded(pos.line()) && placeholder(pos.line(), shownText(pos.line())).contains(event.getPoint())) {
                     folds.unfold(pos.line());
                     foldsChanged();
                     return;

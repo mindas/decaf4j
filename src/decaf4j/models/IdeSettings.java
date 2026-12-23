@@ -66,7 +66,8 @@ import jdk.incubator.json.JsonValue;
  * {@code background} turns kinds of background work ({@link Work}) off in every project, by their keys
  * ({@code "gitStatus": false}), unless a project's settings turn them on; only the work turned off is written.
  * {@code preview} says an HTML or Markdown file opens showing its page rather than its source: the user's last choice
- * between the two in any such file's tab, which the next file shown takes.
+ * between the two in any such file's tab, which the next file shown takes. {@code foldImports} is false in
+ * {@code editor} when a Java file opens with its imports shown rather than folded.
  */
 public value record IdeSettings(String colorScheme,
                                 Map<String, List<String>> keymap,
@@ -79,6 +80,7 @@ public value record IdeSettings(String colorScheme,
                                 boolean confirmExit,
                                 ReopenProjects reopenProjects,
                                 boolean preview,
+                                boolean foldImports,
                                 Set<Work> workOff) {
 
     public static final int VERSION = 1;
@@ -99,6 +101,7 @@ public value record IdeSettings(String colorScheme,
         true,
         ReopenProjects.ALL,
         false,
+        true,
         Set.of()
     );
 
@@ -234,6 +237,7 @@ public value record IdeSettings(String colorScheme,
             confirmExit,
             reopenProjects,
             preview,
+            foldImports,
             workOff
         );
     }
@@ -251,6 +255,7 @@ public value record IdeSettings(String colorScheme,
             confirmExit,
             reopenProjects,
             preview,
+            foldImports,
             workOff
         );
     }
@@ -268,6 +273,7 @@ public value record IdeSettings(String colorScheme,
             confirmExit,
             reopenProjects,
             preview,
+            foldImports,
             workOff
         );
     }
@@ -285,6 +291,7 @@ public value record IdeSettings(String colorScheme,
             confirmExit,
             reopenProjects,
             preview,
+            foldImports,
             workOff
         );
     }
@@ -302,6 +309,7 @@ public value record IdeSettings(String colorScheme,
             confirmExit,
             reopenProjects,
             preview,
+            foldImports,
             workOff
         );
     }
@@ -319,6 +327,7 @@ public value record IdeSettings(String colorScheme,
             confirmExit,
             reopenProjects,
             preview,
+            foldImports,
             workOff
         );
     }
@@ -336,6 +345,7 @@ public value record IdeSettings(String colorScheme,
             confirmExit,
             reopenProjects,
             preview,
+            foldImports,
             workOff
         );
     }
@@ -353,6 +363,7 @@ public value record IdeSettings(String colorScheme,
             confirmExit,
             reopenProjects,
             preview,
+            foldImports,
             workOff
         );
     }
@@ -370,6 +381,7 @@ public value record IdeSettings(String colorScheme,
             confirm,
             reopenProjects,
             preview,
+            foldImports,
             workOff
         );
     }
@@ -387,6 +399,7 @@ public value record IdeSettings(String colorScheme,
             confirmExit,
             choice,
             preview,
+            foldImports,
             workOff
         );
     }
@@ -404,6 +417,25 @@ public value record IdeSettings(String colorScheme,
             confirmExit,
             reopenProjects,
             showPreview,
+            foldImports,
+            workOff
+        );
+    }
+
+    public IdeSettings withFoldImports(boolean fold) {
+        return new IdeSettings(
+            colorScheme,
+            keymap,
+            interfaceFont,
+            editorFont,
+            javaStyle,
+            importStyle,
+            reopenTerminals,
+            agentsInEditor,
+            confirmExit,
+            reopenProjects,
+            preview,
+            fold,
             workOff
         );
     }
@@ -439,6 +471,7 @@ public value record IdeSettings(String colorScheme,
             confirmExit,
             reopenProjects,
             preview,
+            foldImports,
             off
         );
     }
@@ -452,6 +485,10 @@ public value record IdeSettings(String colorScheme,
         if (preview) {
             // Left out while it is the default, the source.
             editor.put("preview", JsonBoolean.of(true));
+        }
+        if (!foldImports) {
+            // Left out while it is the default, folded.
+            editor.put("foldImports", JsonBoolean.of(false));
         }
         var keys = new LinkedHashMap<String, JsonValue>();
         for (var entry : keymap.entrySet()) {
@@ -524,6 +561,7 @@ public value record IdeSettings(String colorScheme,
             JsonData.bool(JsonData.member(json, "system"), "confirmExit", true),
             ReopenProjects.byKey(JsonData.string(JsonData.member(json, "system"), "reopenProjects", "")),
             JsonData.bool(editor, "preview", false),
+            JsonData.bool(editor, "foldImports", true),
             workOff(JsonData.members(json, "background"))
         );
     }

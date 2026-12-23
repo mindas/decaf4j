@@ -1117,6 +1117,9 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
             tab.setBreakpoints(runs.breakpoints().conditions(path));
         }
         databaseTool.attach(tab);
+        if (CodeStyles.foldImports()) {
+            tab.editor().foldImports();
+        }
         return tab;
     }
 

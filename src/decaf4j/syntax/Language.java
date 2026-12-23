@@ -23,7 +23,7 @@ public value record Language(String name, Set<String> keywords, String lineComme
 
     public static final Language PLAIN_TEXT = new Language("Plain text", Set.of(), null, NO_HIGHLIGHTING);
 
-    private static final Language JAVA = new Language(
+    public static final Language JAVA = new Language(
         "Java",
         words(
             "abstract assert boolean break byte case catch char class const continue default do double else enum extends " +

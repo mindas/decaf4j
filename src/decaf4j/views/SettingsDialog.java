@@ -230,7 +230,7 @@ final class SettingsDialog extends JDialog {
         appliedEditorFont = Theme.editorFontChoice();
         fontsPage = new FontsPage(appliedInterfaceFont, appliedEditorFont, sampleTab(), this::fontsChosen);
         codeStylePage = new CodeStylePage(settings.javaStyle(), previewTab("Sample.java", CodeStylePage.SAMPLE));
-        importsPage = new ImportsPage(settings.importStyle(), previewTab("Sample.java", ""));
+        importsPage = new ImportsPage(settings.importStyle(), settings.foldImports(), previewTab("Sample.java", ""));
         reopenTerminals.setSelected(settings.reopenTerminals());
         agentsInEditor.setSelected(settings.agentsInEditor());
         confirmExit.setSelected(settings.confirmExit());
@@ -466,6 +466,7 @@ final class SettingsDialog extends JDialog {
                 .withEditorFont(fontsPage.editorFont())
                 .withJavaStyle(codeStylePage.style())
                 .withImportStyle(importsPage.style())
+                .withFoldImports(importsPage.foldBox().isSelected())
                 .withReopenTerminals(reopenTerminals.isSelected())
                 .withAgentsInEditor(agentsInEditor.isSelected())
                 .withConfirmExit(confirmExit.isSelected())
@@ -475,7 +476,7 @@ final class SettingsDialog extends JDialog {
             }
             settings.save();
             IdeFrame.backgroundChanged();
-            CodeStyles.use(settings.javaStyle(), settings.importStyle());
+            CodeStyles.setUp(settings);
             applied = selected();
             appliedInterfaceFont = fontsPage.interfaceFont();
             appliedEditorFont = fontsPage.editorFont();

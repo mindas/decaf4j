@@ -37,7 +37,8 @@ import javax.swing.table.AbstractTableModel;
  * Settings › Imports: how Optimize Imports writes a Java file's imports, as IntelliJ IDEA's Imports tab does: whether
  * classes are imported one by one, how many classes of a package (and static members of a class) are imported with
  * {@code *} instead, the packages always imported with {@code *}, and the layout: the groups of imports in order, with
- * blank lines between them. The imports of a sample file are laid out on the right as the settings are changed.
+ * blank lines between them; and whether a Java file opens with its imports folded. The imports of a sample file are laid
+ * out on the right as the settings are changed.
  */
 final class ImportsPage extends JPanel {
 
@@ -103,6 +104,7 @@ final class ImportsPage extends JPanel {
         }
         """;
 
+    private final JCheckBox foldImports = new JCheckBox("Collapse a Java file's imports when it opens");
     private final JCheckBox singleClass = new JCheckBox("Use single class import");
     private final JSpinner classCount = new JSpinner(new SpinnerNumberModel(5, 1, ImportStyle.MAX_COUNT, 1));
     private final JSpinner namesCount = new JSpinner(new SpinnerNumberModel(3, 1, ImportStyle.MAX_COUNT, 1));
@@ -118,10 +120,11 @@ final class ImportsPage extends JPanel {
      */
     private boolean updating;
 
-    ImportsPage(ImportStyle style, EditorTab preview) {
+    ImportsPage(ImportStyle style, boolean fold, EditorTab preview) {
         super(new BorderLayout());
         this.preview = preview;
         preview.editor().setEditable(false);
+        foldImports.setSelected(fold);
         singleClass.addActionListener(_ -> edited());
         staticsSeparately.addActionListener(_ -> edited());
         classCount.addChangeListener(_ -> edited());
@@ -134,6 +137,7 @@ final class ImportsPage extends JPanel {
 
         var form = new JPanel(new GridBagLayout());
         var row = 0;
+        form.add(foldImports, constraints(0, row++, 2));
         form.add(singleClass, constraints(0, row++, 2));
         form.add(new JLabel("Class count to use import with '*':"), constraints(0, row, 1));
         form.add(classCount, constraints(1, row++, 1));
@@ -151,6 +155,7 @@ final class ImportsPage extends JPanel {
         left.add(tables, BorderLayout.CENTER);
         var defaults = new JButton("Defaults");
         defaults.addActionListener(_ -> {
+            foldImports.setSelected(true);
             setStyle(ImportStyle.DEFAULT);
             refresh();
         });
@@ -164,6 +169,13 @@ final class ImportsPage extends JPanel {
         add(split, BorderLayout.CENTER);
         setStyle(style);
         refresh();
+    }
+
+    /**
+     * Whether a Java file opens with its imports folded.
+     */
+    JCheckBox foldBox() {
+        return foldImports;
     }
 
     /**

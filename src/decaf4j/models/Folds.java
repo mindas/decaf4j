@@ -10,10 +10,12 @@ import java.util.TreeMap;
  * Folding by indentation: which lines start a block that can be folded, which blocks are folded, and how the lines still
  * shown map to rows on screen. A block starts at a line followed by more deeply indented lines and takes them all in,
  * with the blank lines between them but not those after; the next line indented no deeper than its start (such as a
- * closing brace) ends it and stays shown. Folding a block hides all its lines but the first.
+ * closing brace) ends it and stays shown. Folding a block hides all its lines but the first. In a Java file the imports
+ * are a block too ({@link #importBlock}).
  *
  * <p>Folds follow the text: an edit above a fold moves it, and an edit among a fold's hidden lines unfolds it, so a
- * change is never hidden. It listens to its document, so it must be added as a listener before anything that asks it
+ * change is never hidden; the imports stay folded, as an import added or Optimize Imports would open them again and
+ * again, unless the caret is among them. It listens to its document, so it must be added as a listener before anything that asks it
  * about rows when lines change. Identity class: it keeps the folds of one editor, and changes as they do.
  */
 public final class Folds implements Document.Listener {
@@ -22,9 +24,24 @@ public final class Folds implements Document.Listener {
     private final int tabSize;
 
     /**
+     * Whether the file's imports are a block.
+     */
+    private final boolean foldsImports;
+
+    /**
      * For each line, the last line of the block it starts, or -1; null when the text changed since it was worked out.
      */
     private int[] ends;
+
+    /**
+     * The first line of the imports, or -1 when they are no block; as old as {@link #ends}.
+     */
+    private int importsStart = -1;
+
+    /**
+     * Whether the imports are folded, which they stay as edits change them.
+     */
+    private boolean importsFolded;
 
     /**
      * The folded blocks: their first lines, and their last lines when last worked out.
@@ -42,8 +59,16 @@ public final class Folds implements Document.Listener {
     private int hiddenCount;
 
     public Folds(Document document, int tabSize) {
+        this(document, tabSize, false);
+    }
+
+    /**
+     * {@code foldsImports} says the text is Java's, whose imports are a block.
+     */
+    public Folds(Document document, int tabSize, boolean foldsImports) {
         this.document = document;
         this.tabSize = tabSize;
+        this.foldsImports = foldsImports;
         document.addListener(this);
     }
 
@@ -56,11 +81,26 @@ public final class Folds implements Document.Listener {
     }
 
     public boolean isFolded(int line) {
-        if (folded.isEmpty()) {
+        if (nothingFolded()) {
             return false;
         }
         validate();
         return folded.containsKey(line);
+    }
+
+    /**
+     * Whether {@code line} is the first of the imports and they are folded.
+     */
+    public boolean isFoldedImports(int line) {
+        return isFolded(line) && (line == importsStart);
+    }
+
+    /**
+     * Folds the imports; false when the file has fewer than two.
+     */
+    public boolean foldImports() {
+        ends();
+        return (importsStart >= 0) && fold(importsStart);
     }
 
     /**
@@ -80,6 +120,9 @@ public final class Folds implements Document.Listener {
             return false;
         }
         folded.put(line, end);
+        if (line == importsStart) {
+            importsFolded = true;
+        }
         hidden = null;
         return true;
     }
@@ -107,6 +150,9 @@ public final class Folds implements Document.Listener {
         if (folded.remove(line) == null) {
             return false;
         }
+        if (line == importsStart) {
+            importsFolded = false;
+        }
         hidden = null;
         return true;
     }
@@ -121,11 +167,13 @@ public final class Folds implements Document.Listener {
                 folded.put(line, all[line]);
             }
         }
+        importsFolded = importsStart >= 0;
         hidden = null;
     }
 
     public void unfoldAll() {
         folded.clear();
+        importsFolded = false;
         hidden = null;
     }
 
@@ -133,14 +181,14 @@ public final class Folds implements Document.Listener {
      * Unfolds every fold that hides {@code line}; false when none did.
      */
     public boolean reveal(int line) {
-        if (folded.isEmpty()) {
+        if (nothingFolded()) {
             return false;
         }
         validate();
         var changed = false;
         for (var entry : List.copyOf(folded.entrySet())) {
             if ((entry.getKey() < line) && (entry.getValue() >= line)) {
-                folded.remove(entry.getKey());
+                unfold(entry.getKey());
                 changed = true;
             }
         }
@@ -215,7 +263,8 @@ public final class Folds implements Document.Listener {
 
     /**
      * Moves the folds with the lines: a fold above the edit stays, one below moves with it, and one whose hidden lines
-     * or first line the edit reaches into is unfolded (an edit within its first line alone keeps it).
+     * or first line the edit reaches into is unfolded (an edit within its first line alone keeps it). Folded imports are
+     * found again in the new text, wherever the edit was.
      */
     @Override
     public void linesChanged(int firstLine, int removedLines, int insertedLines) {
@@ -230,6 +279,9 @@ public final class Folds implements Document.Listener {
         for (var entry : folded.entrySet()) {
             var start = entry.getKey();
             var end = entry.getValue();
+            if (importsFolded && (start == importsStart)) {
+                continue;
+            }
             if (start < firstLine) {
                 if (end < firstLine) {
                     moved.put(start, end);
@@ -259,6 +311,16 @@ public final class Folds implements Document.Listener {
         if (ends == null) {
             ends = blocks(document.lines(), tabSize);
             hidden = null;
+            importsStart = -1;
+            var imports = foldsImports ? importBlock(document.lines()) : null;
+            if (imports != null) {
+                importsStart = imports.lowerEndpoint();
+                ends[importsStart] = imports.upperEndpoint();
+            }
+            importsFolded = importsFolded && (imports != null);
+            if (importsFolded) {
+                folded.put(importsStart, ends[importsStart]);
+            }
             for (var entry : List.copyOf(folded.entrySet())) {
                 var start = entry.getKey();
                 if ((start >= ends.length) || (ends[start] < 0)) {
@@ -277,7 +339,7 @@ public final class Folds implements Document.Listener {
      */
     private RangeSet<Integer> hiddenLines() {
         // With nothing folded every line is shown, and the blocks need not be worked out.
-        if (!folded.isEmpty()) {
+        if (!nothingFolded()) {
             ends();
         }
         if (hidden == null) {
@@ -291,6 +353,35 @@ public final class Folds implements Document.Listener {
             hidden = lines;
         }
         return hidden;
+    }
+
+    private boolean nothingFolded() {
+        // Folded imports are not among the folds between an edit and the blocks being worked out again.
+        return folded.isEmpty() && !importsFolded;
+    }
+
+    /**
+     * The lines from a Java file's first import to its last, with the blank lines and comments between them, or null when
+     * it has fewer than two lines of them. The imports end at the first line that is anything else.
+     */
+    static Range<Integer> importBlock(List<String> lines) {
+        var first = -1;
+        var last = -1;
+        var inComment = false;
+        for (var i = 0; i < lines.size(); i++) {
+            var line = lines.get(i).strip();
+            if (inComment) {
+                inComment = !line.contains("*/");
+            } else if (line.startsWith("/*")) {
+                inComment = !line.contains("*/");
+            } else if (line.startsWith("import ")) {
+                first = (first < 0) ? i : first;
+                last = i;
+            } else if (!line.isEmpty() && !line.startsWith("//") && !((first < 0) && line.startsWith("package "))) {
+                break;
+            }
+        }
+        return (last > first) ? Range.closed(first, last) : null;
     }
 
     private static int size(Range<Integer> lines) {
