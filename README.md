@@ -45,6 +45,9 @@ To open something specific:
 ./run.sh --merge BASE OURS THEIRS --output FILE    # three-way merge
 ```
 
+With several monitors, the window opens on the one your terminal is on. On macOS or Wayland, or without `xprop` and
+`xwininfo`, it opens on the one the mouse pointer is on.
+
 ### As a Mac app (Dock, Spotlight, Finder)
 
 You can't keep the window that `./run.sh` opens in the Dock: macOS sees it as `java`, so the pinned icon opens

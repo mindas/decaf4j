@@ -516,7 +516,7 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         setJMenuBar(menuBar());
         Keymap.follow(getRootPane(), this::applyKeymap);
         setSize(1400, 900);
-        setLocationRelativeTo(null);
+        Windows.centreOnOpener(this);
         setIconImages(Logo.icons());
         WINDOWS.add(this);
         diskTimer.start();
