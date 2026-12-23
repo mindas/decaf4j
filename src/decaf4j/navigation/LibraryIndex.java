@@ -16,11 +16,12 @@ import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.zip.ZipFile;
 
 /**
@@ -33,6 +34,11 @@ import java.util.zip.ZipFile;
 public final class LibraryIndex {
 
     private static final Set<String> SOURCE_EXTENSIONS = Set.of(".java", ".kt", ".scala", ".groovy");
+
+    /**
+     * A package a module exports to every module, in its module-info.java; one exported {@code to} some modules is not.
+     */
+    private static final Pattern EXPORTS = Pattern.compile("^\\s*exports\\s+([\\w.]+)\\s*;", Pattern.MULTILINE);
 
     /**
      * How much text the parsed copied-out files may hold at once, in characters. Past it, the files used least lately
@@ -56,17 +62,17 @@ public final class LibraryIndex {
 
     /**
      * A top-level type in a library: the library, and its file inside the sources jar (or class file inside the jar
-     * when {@code source} is false, which opens as an outline).
+     * when {@code source} is false, which opens as an outline). {@code exported} is false for a type in a package its
+     * module keeps to itself or to some modules, such as the JDK's {@code jdk.internal.misc}.
      */
-    public value record Type(String qualifiedName, Library library, String entry, boolean source) {
+    public value record Type(String qualifiedName, Library library, String entry, boolean source, boolean exported) {
 
         public String simpleName() {
             return qualifiedName.substring(qualifiedName.lastIndexOf('.') + 1);
         }
 
         public String packageName() {
-            var dot = qualifiedName.lastIndexOf('.');
-            return (dot < 0) ? "" : qualifiedName.substring(0, dot);
+            return packageOf(qualifiedName);
         }
     }
 
@@ -132,22 +138,24 @@ public final class LibraryIndex {
             var jar = source ? library.sources() : library.jar();
             try (var zip = new ZipFile(jar.toFile())) {
                 var names = new ArrayList<String>();
-                var modules = new HashSet<String>();
+                var exports = new HashMap<String, Set<String>>();
                 var entries = zip.entries();
                 while (entries.hasMoreElements()) {
                     var name = entries.nextElement().getName();
                     names.add(name);
                     if (name.endsWith("/module-info.java") && (name.indexOf('/') == name.lastIndexOf('/'))) {
                         // A module's folder, as in the JDK's src.zip: java.base/java/lang/Long.java is java.lang.Long.
-                        modules.add(name.substring(0, name.indexOf('/')));
+                        exports.put(name.substring(0, name.indexOf('/')), exportedPackages(zip, name));
                     }
                 }
                 for (var name : names) {
                     var slash = name.indexOf('/');
-                    var path = ((slash > 0) && modules.contains(name.substring(0, slash))) ? name.substring(slash + 1) : name;
+                    var exported = (slash > 0) ? exports.get(name.substring(0, slash)) : null;
+                    var path = (exported != null) ? name.substring(slash + 1) : name;
                     var qualified = qualifiedName(path, source);
                     if (qualified != null) {
-                        types.add(new Type(qualified, library, name, source));
+                        var visible = (exported == null) || exported.contains(packageOf(qualified));
+                        types.add(new Type(qualified, library, name, source, visible));
                     }
                 }
             } catch (IOException | RuntimeException _) {
@@ -309,6 +317,21 @@ public final class LibraryIndex {
         parsed.invalidate(target);
         outlines.add(target);
         return target;
+    }
+
+    /**
+     * The packages a module's module-info.java exports to every module.
+     */
+    private static Set<String> exportedPackages(ZipFile zip, String moduleInfo) throws IOException {
+        return EXPORTS.matcher(new String(read(zip, moduleInfo), StandardCharsets.UTF_8))
+            .results()
+            .map(match -> match.group(1))
+            .collect(Collectors.toSet());
+    }
+
+    private static String packageOf(String qualifiedName) {
+        var dot = qualifiedName.lastIndexOf('.');
+        return (dot < 0) ? "" : qualifiedName.substring(0, dot);
     }
 
     private static byte[] read(ZipFile zip, String name) throws IOException {

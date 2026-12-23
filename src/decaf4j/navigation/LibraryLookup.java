@@ -12,7 +12,8 @@ import java.util.Set;
  * Finds names in the project's libraries and JDK for {@link Resolver}. Like the rest of navigation it works on names: a
  * type is found from the file's imports (explicit, then the file's own package, then wildcards and {@code java.lang}),
  * or by its simple name when the project has no type of that name; a member after a dot is looked up in the type of
- * what is before the dot, when that is a type name or a variable declared with a type in the file.
+ * what is before the dot, when that is a type name or a variable declared with a type in the file. A type its module does
+ * not export is found by its simple name only from a library's own file, as the project's code cannot use it by default.
  */
 final class LibraryLookup {
 
@@ -104,7 +105,7 @@ final class LibraryLookup {
         if (type != null) {
             return typeFound(type);
         }
-        var named = libraries.typesNamed(name);
+        var named = typesNamed(file, name);
         if (named.isEmpty()) {
             return null;
         }
@@ -173,8 +174,20 @@ final class LibraryLookup {
             return implicit;
         }
         var inProject = project.lookup(name).stream().anyMatch(symbol -> symbol.kind() == Declarations.Kind.TYPE);
-        var named = libraries.typesNamed(name);
+        var named = typesNamed(file, name);
         return (!inProject && (named.size() == 1)) ? named.getFirst() : null;
+    }
+
+    /**
+     * The library types with a simple name that a file may mean without importing them: every one in a library's own file,
+     * and in the project's code those their modules export.
+     */
+    private List<LibraryIndex.Type> typesNamed(SourceFile file, String name) {
+        var named = libraries.typesNamed(name);
+        if (libraries.isLibraryFile(file.path())) {
+            return named;
+        }
+        return named.stream().filter(LibraryIndex.Type::exported).toList();
     }
 
     /**
