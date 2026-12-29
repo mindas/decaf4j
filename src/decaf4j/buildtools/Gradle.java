@@ -86,6 +86,17 @@ public value class Gradle implements BuildImporter {
      */
     @Override
     public RunClasspath classpath(Path root, Path module, boolean tests, Path javaHome, Consumer<String> progress) throws IOException {
+        return sourceSetClasspath(root, module, tests ? "test" : "main", javaHome, progress);
+    }
+
+    @Override
+    public RunClasspath testClasspath(Path root, Path module, String sourceSet, Path javaHome, Consumer<String> progress)
+        throws IOException {
+        return sourceSetClasspath(root, module, sourceSet, javaHome, progress);
+    }
+
+    private RunClasspath sourceSetClasspath(Path root, Path module, String sourceSet, Path javaHome, Consumer<String> progress)
+        throws IOException {
         var launcher = launcher(root, javaHome, progress);
         var script = initScript(CLASSPATH_SCRIPT, "decaf4j-classpath");
         var output = Files.createTempFile("decaf4j-classpath", ".txt");
@@ -97,7 +108,7 @@ public value class Gradle implements BuildImporter {
                 "--init-script",
                 script.toString(),
                 "-Ddecaf4j.project=" + module,
-                "-Ddecaf4j.sourceSet=" + (tests ? "test" : "main"),
+                "-Ddecaf4j.sourceSet=" + sourceSet,
                 "-Ddecaf4j.output=" + output,
                 "decaf4jClasspath"
             );

@@ -79,6 +79,7 @@ final class DebugView extends JPanel {
 
     private static final String DEBUGGER_TAB = "Debugger";
     private static final String CONSOLE_TAB = "Console";
+    private static final String TESTS_TAB = "Tests";
 
     /**
      * A row of the variables tree: a variable, or a watch with the expression it shows.
@@ -88,6 +89,11 @@ final class DebugView extends JPanel {
 
     private final Debugger debugger;
     private final ConsoleView console;
+
+    /**
+     * The results, when the program runs tests, with the console in them; null when it does not.
+     */
+    private final TestView tests;
     private final JTabbedPane tabs = new JTabbedPane();
     private final JLabel status = new JLabel("Starting");
     private boolean statusIsProblem;
@@ -127,9 +133,17 @@ final class DebugView extends JPanel {
     private int generation;
 
     DebugView(ConsoleView.Actions actions, Debugger debugger) {
+        this(actions, debugger, null);
+    }
+
+    /**
+     * A debugger with {@code tests}, when not null, in place of its console.
+     */
+    DebugView(ConsoleView.Actions actions, Debugger debugger, TestView tests) {
         super(new BorderLayout());
         this.debugger = debugger;
-        console = new ConsoleView(actions);
+        this.tests = tests;
+        console = (tests == null) ? new ConsoleView(actions) : tests.console();
         resume = button(Icons.RESUME, null, () -> controller().resume(run));
         pause = button(Icons.PAUSE, null, () -> controller().pause(run));
         stepOver = button(Icons.STEP_OVER, null, () -> step(DebugSession.Step.OVER));
@@ -257,8 +271,12 @@ final class DebugView extends JPanel {
         withoutF8(split);
 
         tabs.addTab(DEBUGGER_TAB, split);
-        tabs.addTab(CONSOLE_TAB, console);
-        tabs.setSelectedComponent(console);
+        if (tests == null) {
+            tabs.addTab(CONSOLE_TAB, console);
+        } else {
+            tabs.addTab(TESTS_TAB, tests);
+        }
+        tabs.setSelectedIndex(1);
         add(tools, BorderLayout.NORTH);
         add(tabs, BorderLayout.CENTER);
         running("Starting");
@@ -276,15 +294,23 @@ final class DebugView extends JPanel {
      */
     void attach(RunController.Run newRun) {
         run = newRun;
-        console.attach(newRun);
+        if (tests == null) {
+            console.attach(newRun);
+        } else {
+            tests.attach(newRun);
+        }
         stop.setEnabled(true);
         clearStop();
         running("Starting");
-        tabs.setSelectedComponent(console);
+        tabs.setSelectedIndex(1);
     }
 
     RunController.Run run() {
         return run;
+    }
+
+    TestView tests() {
+        return tests;
     }
 
     ConsoleView console() {
@@ -328,7 +354,11 @@ final class DebugView extends JPanel {
      * The run ended: nothing can be stepped or stopped any more.
      */
     void finished() {
-        console.finished();
+        if (tests == null) {
+            console.finished();
+        } else {
+            tests.finished();
+        }
         clearStop();
         stop.setEnabled(false);
         resume.setEnabled(false);
@@ -436,7 +466,7 @@ final class DebugView extends JPanel {
      * Shows the program's console, for tests.
      */
     void showConsole() {
-        tabs.setSelectedComponent(console);
+        tabs.setSelectedIndex(1);
     }
 
     private DefaultMutableTreeNode nodeAt(String... path) {

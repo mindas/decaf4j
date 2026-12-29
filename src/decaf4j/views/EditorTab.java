@@ -10,6 +10,7 @@ import decaf4j.navigation.Declarations;
 import decaf4j.navigation.SourceFile;
 import decaf4j.syntax.Highlighter;
 import decaf4j.syntax.Language;
+import decaf4j.testing.TestNode;
 import decaf4j.views.ColorScheme.Key;
 import java.awt.BorderLayout;
 import java.awt.CardLayout;
@@ -101,6 +102,8 @@ public final class EditorTab extends JPanel implements SourceFile {
      * it: matched with the members of the latest analysis by their keys. Null before.
      */
     private Inheritors inheritors;
+
+    private Map<String, TestNode.State> testStates = Map.of();
 
     /**
      * The most declarations an arrow's tooltip names.
@@ -504,6 +507,35 @@ public final class EditorTab extends JPanel implements SourceFile {
         }
         editor.setSquiggles(squiggles);
         showInheritance();
+        showRunMarks();
+    }
+
+    /**
+     * Shows beside the file's tests how they last went: by class, and by class and method as
+     * {@code TestResults.bySource} names them.
+     */
+    void setTestStates(Map<String, TestNode.State> states) {
+        testStates = states;
+        if (currentAnalysis() != null) {
+            showRunMarks();
+            return;
+        }
+        // The lines moved since the last analysis: the marks stay on theirs and change in place.
+        var marks = new HashMap<Integer, Gutter.RunMark>();
+        gutter.runMarks().forEach((line, mark) -> marks.put(line, new Gutter.RunMark(mark.point(), stateOf(mark.point()))));
+        gutter.setRunMarks(marks);
+    }
+
+    private void showRunMarks() {
+        var marks = new HashMap<Integer, Gutter.RunMark>();
+        for (var point : analysis.runPoints()) {
+            marks.put(point.name().line(), new Gutter.RunMark(point, stateOf(point)));
+        }
+        gutter.setRunMarks(marks);
+    }
+
+    private TestNode.State stateOf(FileAnalysis.RunPoint point) {
+        return testStates.get((point.method() == null) ? point.className() : point.className() + "#" + point.method());
     }
 
     /**
@@ -516,6 +548,7 @@ public final class EditorTab extends JPanel implements SourceFile {
         inheritors = null;
         editor.setSquiggles(List.of());
         gutter.setInheritance(Map.of());
+        gutter.setRunMarks(Map.of());
     }
 
     /**

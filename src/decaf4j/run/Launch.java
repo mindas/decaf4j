@@ -4,6 +4,7 @@ import decaf4j.buildtools.Jdk;
 import decaf4j.models.ProjectSettings.LanguageLevel;
 import java.io.File;
 import java.io.IOException;
+import java.net.URISyntaxException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -22,6 +23,13 @@ public value record Launch(List<String> command, Path directory, Map<String, Str
     }
 
     private static final List<String> CLASSPATH_OPTIONS = List.of("-cp", "-classpath", "--class-path");
+
+    /**
+     * The class that runs tests, in the JVM of the tests.
+     */
+    private static final String TEST_RUNNER = "decaf4j.testrunner.Main";
+
+    private static final List<String> ASSERTION_OPTIONS = List.of("-ea", "-enableassertions", "-da", "-disableassertions");
 
     public Launch {
         command = List.copyOf(command);
@@ -128,6 +136,84 @@ public value record Launch(List<String> command, Path directory, Map<String, Str
         var environment = Arguments.environment(configuration.environment());
         var directory = directory(configuration, root, root);
         return new CompiledSourceFile(new Launch(compile, directory, environment), new Launch(command, directory, environment));
+    }
+
+    /**
+     * Compiles files with all debugging information, and the files on {@code sourcePath} they use, into {@code classes},
+     * for the language level given.
+     */
+    public static Launch compile(Path directory,
+                                 Jdk jdk,
+                                 LanguageLevel level,
+                                 List<Path> files,
+                                 List<Path> sourcePath,
+                                 List<Path> classpath,
+                                 Path classes) {
+        var command = new ArrayList<String>();
+        command.add(tool(jdk, "javac"));
+        command.addAll(List.of("-g", "-parameters", "-implicit:class", "-d", classes.toString()));
+        if (!level.isJdkDefault()) {
+            command.addAll(List.of("--release", Integer.toString(level.release())));
+            if (level.preview()) {
+                command.add("--enable-preview");
+            }
+        }
+        if (!classpath.isEmpty()) {
+            command.addAll(List.of("-cp", joined(classpath)));
+        }
+        command.addAll(List.of("--source-path", joined(sourcePath)));
+        files.forEach(file -> command.add(file.toString()));
+        return new Launch(command, directory, Map.of());
+    }
+
+    /**
+     * Runs tests with decaf4j's test runner on a classpath: {@code java -ea [VM options] -cp runner:classpath Main port
+     * token selection}. As in IntelliJ IDEA, assertions are on, and it runs in the module's folder, unless the
+     * configuration says otherwise.
+     */
+    public static Launch tests(RunConfiguration configuration,
+                               Path root,
+                               Path module,
+                               Jdk jdk,
+                               List<Path> classpath,
+                               List<String> runnerArguments) throws IOException {
+        var command = new ArrayList<String>();
+        command.add(java(jdk));
+        var options = Arguments.split(configuration.vmOptions());
+        if (options.stream().noneMatch(ASSERTION_OPTIONS::contains)) {
+            command.add("-ea");
+        }
+        command.addAll(options);
+        var entries = new ArrayList<Path>();
+        entries.add(testRunner());
+        entries.addAll(classpath);
+        command.addAll(List.of("-cp", joined(entries), TEST_RUNNER));
+        command.addAll(runnerArguments);
+        return new Launch(command, directory(configuration, root, module), Arguments.environment(configuration.environment()));
+    }
+
+    /**
+     * The folder {@code build.sh} compiles the test runner into, beside decaf4j's own classes.
+     */
+    private static Path testRunner() throws IOException {
+        var name = "/testrunner/" + TEST_RUNNER.replace('.', '/') + ".class";
+        var found = Launch.class.getResource(name);
+        if (found == null) {
+            throw new IOException("decaf4j's test runner is missing: build decaf4j again");
+        }
+        try {
+            var file = Path.of(found.toURI());
+            for (var i = 0; i < TEST_RUNNER.split("\\.").length; i++) {
+                file = file.getParent();
+            }
+            return file;
+        } catch (URISyntaxException e) {
+            throw new IOException("decaf4j's test runner cannot be found: " + e.getMessage(), e);
+        }
+    }
+
+    private static String joined(List<Path> paths) {
+        return String.join(File.pathSeparator, paths.stream().map(Path::toString).toList());
     }
 
     /**

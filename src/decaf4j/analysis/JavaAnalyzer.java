@@ -189,7 +189,7 @@ public final class JavaAnalyzer implements AutoCloseable {
                 references.add(new Reference(start, lines.pos(use.end()), declaration, use.declaring(), to, flows));
             }
         }
-        return new FileAnalysis(problems, references, context.members(unit));
+        return new FileAnalysis(problems, references, context.members(unit), RunPoints.of(context, unit));
     }
 
     /**

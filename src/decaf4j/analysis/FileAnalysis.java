@@ -7,11 +7,11 @@ import java.nio.file.Path;
 import java.util.List;
 
 /**
- * What javac made of one Java file: its errors and warnings, every name in it with the declaration it refers to, and
- * the types and methods it declares with those they extend, implement or override. Plain data, so the window can ask
- * about it while javac works on something else.
+ * What javac made of one Java file: its errors and warnings, every name in it with the declaration it refers to, the
+ * types and methods it declares with those they extend, implement or override, and what of it can be run. Plain data, so
+ * the window can ask about it while javac works on something else.
  */
-public value record FileAnalysis(List<Problem> problems, List<Reference> references, List<Member> members) {
+public value record FileAnalysis(List<Problem> problems, List<Reference> references, List<Member> members, List<RunPoint> runPoints) {
 
     /**
      * An error or warning, from {@code start} up to {@code end} (equal when javac gave a single position). {@code code}
@@ -130,6 +130,20 @@ public value record FileAnalysis(List<Problem> problems, List<Reference> referen
     }
 
     /**
+     * Something of the file that can be run, from {@code start} up to {@code end}, its name at {@code name}: a program's
+     * {@code main} method, a JUnit test method, or a class of tests. {@code className} is the class as the JVM names it;
+     * {@code parameters} are a test method's parameters' erased types, separated by commas; null for the others.
+     */
+    public value record RunPoint(Kind kind, Pos name, Pos start, Pos end, String className, String method, String parameters) {
+
+        public enum Kind {
+            MAIN,
+            TEST_CLASS,
+            TEST_METHOD
+        }
+    }
+
+    /**
      * What extends, implements or overrides the types and methods of a file, in the project: by {@link Member#key}, the
      * subtypes of each type (anonymous classes included) and the methods that override each method, each in order of
      * file and position; a member nothing inherits from is not there. {@code filesAnalyzed} is how many files javac
@@ -163,6 +177,20 @@ public value record FileAnalysis(List<Problem> problems, List<Reference> referen
         problems = List.copyOf(problems);
         references = List.copyOf(references);
         members = List.copyOf(members);
+        runPoints = List.copyOf(runPoints);
+    }
+
+    /**
+     * The innermost {@code main} method, test method or test class around a position, or null.
+     */
+    public RunPoint runPointAt(Pos pos) {
+        RunPoint found = null;
+        for (var point : runPoints) {
+            if ((point.start().compareTo(pos) <= 0) && (pos.compareTo(point.end()) <= 0)) {
+                found = point;
+            }
+        }
+        return found;
     }
 
     /**

@@ -93,12 +93,19 @@ public final class ProjectLibraries {
      * that it could are reported in the result.
      */
     public Resolved resolve(Path project, ProjectSettings settings, Consumer<String> progress) throws IOException {
-        var maven = remembered(settings.mavenLibraries());
+        return join(jars(project, settings), resolve(settings.mavenLibraries(), progress));
+    }
+
+    /**
+     * Maven artifacts with their jars, as {@link #resolve(Path, ProjectSettings, Consumer)} finds a project's.
+     */
+    public Resolved resolve(List<MavenLibrary> artifacts, Consumer<String> progress) throws IOException {
+        var maven = remembered(artifacts);
         if (maven == null) {
-            maven = runMaven(settings.mavenLibraries(), progress);
-            remember(settings.mavenLibraries(), maven);
+            maven = runMaven(artifacts, progress);
+            remember(artifacts, maven);
         }
-        return join(jars(project, settings), maven);
+        return maven;
     }
 
     private static Resolved join(Resolved first, Resolved second) {

@@ -19,7 +19,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import javax.swing.AbstractAction;
+import javax.swing.JPopupMenu;
 import javax.swing.JTree;
 import javax.swing.KeyStroke;
 import javax.swing.event.TreeExpansionEvent;
@@ -108,6 +110,8 @@ public final class ProjectTree extends JTree {
      */
     private FileStatuses statuses = FileStatuses.NONE;
 
+    private Function<Path, JPopupMenu> menuMaker = _ -> null;
+
     /**
      * Whether the folders that were open are being opened again, when no others open along with them.
      */
@@ -148,6 +152,17 @@ public final class ProjectTree extends JTree {
                 }
             }
         });
+        addMouseListener(new MouseAdapter() {
+            @Override
+            public void mousePressed(MouseEvent event) {
+                showMenu(event);
+            }
+
+            @Override
+            public void mouseReleased(MouseEvent event) {
+                showMenu(event);
+            }
+        });
         getInputMap().put(KeyStroke.getKeyStroke("ENTER"), "openFile");
         getActionMap().put("openFile", new AbstractAction() {
             @Override
@@ -155,6 +170,27 @@ public final class ProjectTree extends JTree {
                 open(getSelectionPath(), opener, libraryOpener);
             }
         });
+    }
+
+    /**
+     * What makes the menu for a file or folder of the project; it gives null for none.
+     */
+    void onMenu(Function<Path, JPopupMenu> maker) {
+        menuMaker = maker;
+    }
+
+    private void showMenu(MouseEvent event) {
+        var path = event.isPopupTrigger() ? getClosestPathForLocation(event.getX(), event.getY()) : null;
+        if (path == null) {
+            return;
+        }
+        setSelectionPath(path);
+        if ((path.getLastPathComponent() instanceof DefaultMutableTreeNode node) && (node.getUserObject() instanceof FileNode file)) {
+            var menu = menuMaker.apply(file.path());
+            if ((menu != null) && (menu.getComponentCount() > 0)) {
+                menu.show(this, event.getX(), event.getY());
+            }
+        }
     }
 
     /**

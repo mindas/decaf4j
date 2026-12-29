@@ -12,12 +12,13 @@ import java.util.regex.Pattern;
 public final class ConsoleLinks {
 
     /**
-     * What a link opens: a line of the file a class was compiled from, or a line of a file named by its path.
+     * What a link opens: a line of the file a class was compiled from, a line of a file named by its path, or a
+     * difference.
      */
     public sealed interface Target {
 
         /**
-         * The line, counted from 1.
+         * The line, counted from 1; 0 for what is no line of a file.
          */
         int line();
     }
@@ -41,6 +42,17 @@ public final class ConsoleLinks {
      * A line of a file named as the output names it: absolute, or relative to where the tool ran.
      */
     public value record FileLine(String path, int line) implements Target {
+    }
+
+    /**
+     * The two values a failed assertion compared, shown side by side.
+     */
+    public value record Difference(String test, String expected, String actual) implements Target {
+
+        @Override
+        public int line() {
+            return 0;
+        }
     }
 
     /**

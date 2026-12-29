@@ -23,6 +23,18 @@ final class Icons {
     static final Icon PAUSE = load("pause");
     static final Icon RESUME = load("resume");
     static final Icon RERUN = load("rerun");
+    static final Icon RERUN_FAILED = load("rerunFailed");
+    static final Icon RUN_PASSED = load("runPassed");
+    static final Icon RUN_FAILED = load("runFailed");
+    static final Icon TEST_PASSED = load("testPassed");
+    static final Icon TEST_FAILED = load("testFailed");
+    static final Icon TEST_SKIPPED = load("testSkipped");
+    static final Icon TEST_STOPPED = load("testStopped");
+    static final Icon TEST_WAITING = load("testWaiting");
+    static final Icon TEST_RUNNING = load("testRunning");
+    static final Icon EXPAND_ALL = load("expandAll");
+    static final Icon COLLAPSE_ALL = load("collapseAll");
+    static final Icon CLOCK = load("clock");
     static final Icon STEP_OVER = load("stepOver");
     static final Icon STEP_INTO = load("stepInto");
     static final Icon STEP_OUT = load("stepOut");
@@ -224,6 +236,8 @@ final class Icons {
             case RELOAD_BUILD -> REFRESH;
             case RUN, RUN_CURRENT_FILE, DB_EXECUTE -> RUN;
             case DEBUG, DEBUG_CURRENT_FILE, ATTACH_DEBUGGER -> DEBUG;
+            case RERUN_TESTS -> RERUN;
+            case RERUN_FAILED_TESTS -> RERUN_FAILED;
             case STOP -> STOP;
             case TOGGLE_BREAKPOINT, VIEW_BREAKPOINTS -> BREAKPOINT;
             case RESUME -> RESUME;

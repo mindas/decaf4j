@@ -65,6 +65,7 @@ final class RunConfigurationsDialog extends JDialog {
     private final JTextField environment = new JTextField();
     private final JComboBox<String> jdk = new JComboBox<>();
     private final JTextField debugAddress = new JTextField();
+    private final JTextField tests = new JTextField();
     private final JPanel form = new JPanel(new GridBagLayout());
     private int shown = -1;
     private Result result;
@@ -103,7 +104,7 @@ final class RunConfigurationsDialog extends JDialog {
             jdk.addItem(each.home().toString());
         }
         kind.addActionListener(_ -> enableFields((RunConfiguration.Kind) kind.getSelectedItem()));
-        placeholder(file, "The .java file to run, relative to the project folder");
+        placeholder(file, "The .java file to run, or a folder of tests, relative to the project folder");
         placeholder(mainClass, "The class the file declares");
         placeholder(programArguments, "As on a command line: quote arguments with spaces");
         placeholder(vmOptions, "Such as -Xmx1g --enable-preview");
@@ -111,6 +112,7 @@ final class RunConfigurationsDialog extends JDialog {
         placeholder(environment, "NAME=value NAME2=\"with spaces\"");
         placeholder(jdk, "JAVA_HOME, else the JDK decaf4j runs on");
         placeholder(debugAddress, "host:port of a JVM started with -agentlib:jdwp=transport=dt_socket,server=y,address=*:5005");
+        placeholder(tests, "app.ShopTest; app.ShopTest#sells; app.*: all in the file or folder when blank");
         layOut();
         var shownFirst = (selected == null) ? null : configurations.find(selected);
         var index = (shownFirst == null) ? 0 : configurations.list().indexOf(shownFirst);
@@ -118,7 +120,7 @@ final class RunConfigurationsDialog extends JDialog {
             list.setSelectedIndex(Math.max(0, index));
         }
         showSelected();
-        setSize(900, 580);
+        setSize(900, 640);
         setLocationRelativeTo(owner);
     }
 
@@ -144,6 +146,7 @@ final class RunConfigurationsDialog extends JDialog {
         row = field(row, "Name:", name, null);
         row = field(row, "Run as:", kind, null);
         row = field(row, "File:", file, browse(file, false));
+        row = field(row, "Tests:", tests, null);
         row = field(row, "Main class:", mainClass, null);
         row = field(row, "Program arguments:", programArguments, null);
         row = field(row, "VM options:", vmOptions, null);
@@ -156,7 +159,8 @@ final class RunConfigurationsDialog extends JDialog {
             <html><body style="width: 440px">A <b>Java file</b> runs as it is, with the JDK's source launcher \
             (java Hello.java), and needs no build.<br>A <b>Maven/Gradle/sbt module</b> is compiled by the project's own \
             build first, then its main class runs on the classpath the build gives; files under src/test run with the \
-            test classpath.<br><b>Attach to a running JVM</b> runs nothing: Debug attaches the debugger to the JVM \
+            test classpath.<br><b>JUnit tests</b> are compiled the same way and run with the JUnit the project uses: \
+            those named, or all in the file or folder.<br><b>Attach to a running JVM</b> runs nothing: Debug attaches the debugger to the JVM \
             listening at the debugger address (localhost:5005 when blank).</html>""");
         Theme.follow(help, () -> help.setForeground(Theme.hint()));
         var constraints = new GridBagConstraints();
@@ -236,17 +240,21 @@ final class RunConfigurationsDialog extends JDialog {
         environment.setText(configuration.environment());
         jdk.setSelectedItem(configuration.jdkHome());
         debugAddress.setText(configuration.debugAddress());
+        tests.setText(configuration.tests());
         enableFields(configuration.kind());
     }
 
     /**
-     * Enables the fields a kind of configuration uses: the main class only for a module, the address only to attach.
+     * Enables the fields a kind of configuration uses: the main class only for a module, the tests only to run them, the
+     * address only to attach.
      */
     private void enableFields(RunConfiguration.Kind chosen) {
         var attach = chosen == RunConfiguration.Kind.ATTACH;
         for (var each : List.<JComponent>of(file, programArguments, vmOptions, workingDirectory, environment, jdk)) {
             each.setEnabled(!attach);
         }
+        programArguments.setEnabled(!attach && (chosen != RunConfiguration.Kind.TEST));
+        tests.setEnabled(chosen == RunConfiguration.Kind.TEST);
         mainClass.setEnabled(chosen == RunConfiguration.Kind.BUILD);
         debugAddress.setEnabled(attach);
     }
@@ -268,10 +276,13 @@ final class RunConfigurationsDialog extends JDialog {
             workingDirectory.getText(),
             environment.getText(),
             Objects.toString(jdk.getEditor().getItem(), ""),
-            debugAddress.getText()
+            debugAddress.getText(),
+            tests.getText(),
+            model.get(shown).temporary()
         );
         if (!edited.equals(model.get(shown))) {
-            model.set(shown, edited);
+            // One the user edits is one to keep.
+            model.set(shown, edited.kept());
         }
     }
 
@@ -369,10 +380,10 @@ final class RunConfigurationsDialog extends JDialog {
 
     /**
      * The form's fields, for tests: name, file, main class, program arguments, VM options, working directory,
-     * environment, debugger address.
+     * environment, debugger address, tests.
      */
     List<JTextField> fields() {
-        return List.of(name, file, mainClass, programArguments, vmOptions, workingDirectory, environment, debugAddress);
+        return List.of(name, file, mainClass, programArguments, vmOptions, workingDirectory, environment, debugAddress, tests);
     }
 
     JComboBox<RunConfiguration.Kind> kindBox() {
@@ -399,6 +410,9 @@ final class RunConfigurationsDialog extends JDialog {
             if (folders) {
                 chooser.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
             } else {
+                if (kind.getSelectedItem() == RunConfiguration.Kind.TEST) {
+                    chooser.setFileSelectionMode(JFileChooser.FILES_AND_DIRECTORIES);
+                }
                 chooser.setFileFilter(new FileNameExtensionFilter("Java sources", "java"));
                 if (!target.getText().isBlank()) {
                     chooser.setSelectedFile(new File(current.toString()));

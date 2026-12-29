@@ -3,9 +3,11 @@ package decaf4j.views;
 import com.formdev.flatlaf.FlatClientProperties;
 import decaf4j.controllers.RunController;
 import decaf4j.debug.Pause;
+import decaf4j.testing.TestResults;
 import java.awt.BorderLayout;
 import java.awt.Component;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.function.IntConsumer;
 import javax.swing.Icon;
@@ -15,21 +17,22 @@ import javax.swing.JTabbedPane;
 import javax.swing.SwingConstants;
 
 /**
- * The run tool window at the bottom of the main window: a tab per run, a console for a run and a debugger (with the
- * console inside) for a debugged one. A new run of a configuration whose last run in the same mode has ended reuses its
- * tab, as a rerun does; closing a tab stops its run.
+ * The run tool window at the bottom of the main window: a tab per run, a console for a run, the results for a run of
+ * tests, and a debugger (with the console or the results inside) for a debugged one. A new run of a configuration whose
+ * last run in the same mode has ended reuses its tab, as a rerun does; closing a tab stops its run.
  */
 final class RunPanel extends JPanel {
-
 
     private final JTabbedPane tabs = new JTabbedPane();
     private final JLabel empty = new JLabel("", SwingConstants.CENTER);
     private final Map<RunController.Run, Component> views = new HashMap<>();
     private final ConsoleView.Actions actions;
     private final DebugView.Debugger debugger;
+    private final TestView.Actions testActions;
 
-    RunPanel(ConsoleView.Actions actions, DebugView.Debugger debugger) {
+    RunPanel(ConsoleView.Actions actions, DebugView.Debugger debugger, TestView.Actions testActions) {
         super(new BorderLayout());
+        this.testActions = testActions;
         this.actions = actions;
         this.debugger = debugger;
         tabs.setTabLayoutPolicy(JTabbedPane.SCROLL_TAB_LAYOUT);
@@ -49,7 +52,7 @@ final class RunPanel extends JPanel {
         for (var i = 0; i < tabs.getTabCount(); i++) {
             var each = tabs.getComponentAt(i);
             var previous = runOf(each);
-            var sameKind = (each instanceof DebugView) == run.isDebug();
+            var sameKind = ((each instanceof DebugView) == run.isDebug()) && ((testViewOf(each) != null) == (run.tests() != null));
             var sameConfiguration = (previous != null) && previous.configuration().name().equals(run.configuration().name());
             if (sameConfiguration && sameKind && !previous.isRunning()) {
                 view = each;
@@ -58,7 +61,7 @@ final class RunPanel extends JPanel {
             }
         }
         if (view == null) {
-            view = run.isDebug() ? new DebugView(actions, debugger) : new ConsoleView(actions);
+            view = newView(run);
             if (tabs.getTabCount() == 0) {
                 remove(empty);
                 add(tabs, BorderLayout.CENTER);
@@ -69,6 +72,7 @@ final class RunPanel extends JPanel {
         switch (view) {
             case DebugView debug -> debug.attach(run);
             case ConsoleView console -> console.attach(run);
+            case TestView tests -> tests.attach(run);
             default -> throw new IllegalStateException("A run tab holds a console or a debugger");
         }
         views.put(run, view);
@@ -83,6 +87,39 @@ final class RunPanel extends JPanel {
         if (console != null) {
             console.append(text, kind);
         }
+    }
+
+    private Component newView(RunController.Run run) {
+        var tests = (run.tests() == null) ? null : new TestView(actions, testActions, run.isDebug());
+        if (run.isDebug()) {
+            return new DebugView(actions, debugger, tests);
+        }
+        return (tests == null) ? new ConsoleView(actions) : tests;
+    }
+
+    /**
+     * A run of tests went on.
+     */
+    void tested(RunController.Run run, List<TestResults.Piece> printed) {
+        var tests = testViewOf(views.get(run));
+        if (tests != null) {
+            tests.tested(printed);
+        }
+    }
+
+    /**
+     * The results on screen, a debugged run's included, or null.
+     */
+    TestView selectedTestView() {
+        return testViewOf(tabs.getSelectedComponent());
+    }
+
+    private static TestView testViewOf(Component view) {
+        return switch (view) {
+            case DebugView debug -> debug.tests();
+            case TestView tests -> tests;
+            case null, default -> null;
+        };
     }
 
     void paused(RunController.Run run, Pause pause) {
@@ -105,11 +142,12 @@ final class RunPanel extends JPanel {
         switch (view) {
             case DebugView debug -> debug.finished();
             case ConsoleView console -> console.finished();
+            case TestView tests -> tests.finished();
             case null, default -> {
                 return;
             }
         }
-        mark(run, null);
+        mark(run, (run.tests() == null) ? null : TestView.iconOf(run.tests().root().state()));
     }
 
     /**
@@ -150,7 +188,7 @@ final class RunPanel extends JPanel {
 
     /**
      * The icon of the tab on screen, for tests: the run icon while the program runs, the pause icon while it is paused
-     * in the debugger, and none once it has finished.
+     * in the debugger, and, once it has finished, none, or how the tests went.
      */
     Icon selectedIcon() {
         var index = tabs.getSelectedIndex();
@@ -179,6 +217,7 @@ final class RunPanel extends JPanel {
         return switch (view) {
             case DebugView debug -> debug.console();
             case ConsoleView console -> console;
+            case TestView tests -> tests.console();
             case null, default -> null;
         };
     }
@@ -187,6 +226,7 @@ final class RunPanel extends JPanel {
         return switch (view) {
             case DebugView debug -> debug.run();
             case ConsoleView console -> console.run();
+            case TestView tests -> tests.run();
             case null, default -> null;
         };
     }

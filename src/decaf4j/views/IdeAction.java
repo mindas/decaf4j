@@ -97,6 +97,8 @@ enum IdeAction {
     DEBUG(Scope.MAIN, "run.debug", "Run", "Debug", "shift F9"),
     DEBUG_CURRENT_FILE(Scope.MAIN, "run.debugCurrentFile", "Run", "Debug Current File"),
     ATTACH_DEBUGGER(Scope.MAIN, "run.attachDebugger", "Run", "Attach Debugger to JVM…", "ctrl alt F5"),
+    RERUN_TESTS(Scope.MAIN, "run.rerunTests", "Run", "Rerun Tests", "alt shift R"),
+    RERUN_FAILED_TESTS(Scope.MAIN, "run.rerunFailedTests", "Run", "Rerun Failed Tests"),
     STOP(Scope.MAIN, "run.stop", "Run", "Stop", "ctrl F2"),
     RUN_PANEL(Scope.MAIN, "run.panel", "Run", "Run Panel", "alt 4"),
     TOGGLE_BREAKPOINT(Scope.MAIN, "run.toggleBreakpoint", "Run", "Toggle Breakpoint", "ctrl F8"),

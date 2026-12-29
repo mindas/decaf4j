@@ -55,12 +55,14 @@ import decaf4j.models.Workspace;
 import decaf4j.navigation.ClassSearch;
 import decaf4j.navigation.LibraryIndex;
 import decaf4j.navigation.Resolver;
+import decaf4j.navigation.SymbolIndex;
 import decaf4j.profile.StackLine;
 import decaf4j.run.ConsoleLinks;
 import decaf4j.run.JavaFiles;
 import decaf4j.run.Launch;
 import decaf4j.run.RunConfiguration;
 import decaf4j.run.RunConfigurations;
+import decaf4j.testing.TestResults;
 import java.awt.BorderLayout;
 import java.awt.CardLayout;
 import java.awt.Color;
@@ -255,7 +257,8 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
     private final GitActions gitActions = new GitActions(this, git);
     private final GitPanel gitPanel = new GitPanel(gitActions);
     private final RunController runs = new RunController(new RunView());
-    private final RunPanel runPanel = new RunPanel(new ConsoleActions(), new Debugging());
+    private final TestTool tests = new TestTool(this);
+    private final RunPanel runPanel = new RunPanel(new ConsoleActions(), new Debugging(), tests);
     private final SearchController searches = new SearchController();
     private final ProfilerTool profiler = new ProfilerTool(this, new ProfilerHost());
     private final DiskController disks = new DiskController();
@@ -515,6 +518,8 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         ideSettings = readIdeSettings();
         ActivityMonitor.listen(cpuListener);
         followActivities();
+        tree.onMenu(this::treeMenu);
+        runs.useSourceRoots(() -> java.setup().sourceRoots());
         setJMenuBar(menuBar());
         Keymap.follow(getRootPane(), this::applyKeymap);
         setSize(1400, 900);
@@ -737,6 +742,7 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         terminalPanel.cpuOwner().rename(String.valueOf(root.getFileName()));
         applyBackground();
         configureJava();
+        tests.clear();
         runs.open(root);
         searches.open(root);
         runs.projectChanged(project.settings(), build.customClasspath());
@@ -1080,6 +1086,17 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
     }
 
     /**
+     * What the project tree's menu offers for a file or folder.
+     */
+    JPopupMenu treeMenu(Path path) {
+        var menu = new JPopupMenu();
+        if (project.root() != null) {
+            tests.addItems(menu, project.root(), path);
+        }
+        return menu;
+    }
+
+    /**
      * A tab for a file, whose gutter menu annotates it with git blame; a Java file's gutter also takes breakpoints, and
      * they move with its lines as it is edited.
      */
@@ -1117,6 +1134,7 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
             tab.gutter().onInheritanceClick((arrows, up, point) -> inheritanceClicked(tab, arrows, up, point));
             document.addListener((first, removed, inserted) -> runs.linesChanged(tab.path(), first, removed, inserted));
             tab.setBreakpoints(runs.breakpoints().conditions(path));
+            tests.attach(tab);
         }
         databaseTool.attach(tab);
         if (CodeStyles.foldImports()) {
@@ -2292,7 +2310,7 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
     }
 
     /**
-     * The editor's context menu: Find Usages, enabled when the caret is on a name javac resolved in a Java file it has
+     * The editor's context menu: running and debugging the test or program at the caret; Find Usages, enabled when the caret is on a name javac resolved in a Java file it has
      * analysed as it is now, so that there are usages to look for; the data flow; the Refactor menu, in the project's
      * Java files; and the Git menu.
      */
@@ -2303,6 +2321,11 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
             return;
         }
         var menu = new JPopupMenu();
+        var toRun = tests.runPoint(tab);
+        if (toRun != null) {
+            tests.addItems(menu, tab, toRun);
+            menu.addSeparator();
+        }
         var usages = popupItem(IdeAction.FIND_USAGES, this::findUsages);
         usages.setEnabled(canFindUsages(tab));
         menu.add(usages);
@@ -3602,6 +3625,11 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         menu.add(item(IdeAction.DEBUG_CURRENT_FILE, this::debugCurrentFile));
         menu.add(item(IdeAction.ATTACH_DEBUGGER, this::attachDebugger));
         menu.addSeparator();
+        var rerunTests = item(IdeAction.RERUN_TESTS, tests::rerunLast);
+        menu.add(rerunTests);
+        var rerunFailed = item(IdeAction.RERUN_FAILED_TESTS, tests::rerunLastFailed);
+        menu.add(rerunFailed);
+        menu.addSeparator();
         var stop = item(IdeAction.STOP, this::stopRun);
         menu.add(stop);
         menu.add(item(IdeAction.RUN_PANEL, this::toggleRunPanel));
@@ -3629,6 +3657,9 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
                 runSelected.setEnabled(selected != null);
                 debugSelected.setText((selected == null) ? "Debug" : "Debug '" + selected.name() + "'");
                 debugSelected.setEnabled(selected != null);
+                var last = tests.last();
+                rerunTests.setEnabled(last != null);
+                rerunFailed.setEnabled((last != null) && !last.isRunning() && !last.tests().failures().isEmpty());
                 stop.setEnabled(!runs.active().isEmpty());
                 var debugRun = debugRun();
                 var stopped = (debugRun != null) && (debugRun.pause() != null);
@@ -3721,25 +3752,42 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
     }
 
     /**
-     * Runs the file in the editor, with the configuration made for it, or a new one.
+     * Runs the test at the caret of the file in the editor, or the file, with the configuration made for it, or a new one.
      */
     void runCurrentFile() {
         var tab = runnableTab();
         if (tab != null) {
-            saveModifiedTabs();
-            runs.runFile(tab.path());
+            tests.runAtCaret(tab, false);
         }
     }
 
     /**
-     * Debugs the file in the editor, with the configuration made for it, or a new one.
+     * Debugs what {@link #runCurrentFile} runs.
      */
     void debugCurrentFile() {
         var tab = runnableTab();
         if (tab != null) {
-            saveModifiedTabs();
-            runs.debugFile(tab.path());
+            tests.runAtCaret(tab, true);
         }
+    }
+
+    /**
+     * Has javac analyse a tab's file as it is; {@code done} gets the result on another thread. One javac does not analyse,
+     * as in a project with Java analysis off, is analysed for this once.
+     */
+    void analyze(EditorTab tab, Consumer<JavaController.Result> done) {
+        java.analyze(tab.path(), tab.document().version(), tab.document().text(), unsaved(tab), done);
+    }
+
+    SymbolIndex symbolIndex() {
+        return project.index();
+    }
+
+    /**
+     * The tests of this window.
+     */
+    TestTool tests() {
+        return tests;
     }
 
     /**
@@ -3751,11 +3799,18 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
             showMessage("Open a .java file to run it");
             return null;
         }
+        return isRunnable(tab) ? tab : null;
+    }
+
+    /**
+     * Whether a tab's file is one of the project; says that only those run when it is not.
+     */
+    boolean isRunnable(EditorTab tab) {
         if ((project.root() == null) || !tab.path().toAbsolutePath().startsWith(project.root().toAbsolutePath())) {
             showMessage("Only files of the open project can be run");
-            return null;
+            return false;
         }
-        return tab;
+        return true;
     }
 
     private void debugSelected() {
@@ -4042,7 +4097,7 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
     /**
      * Saves every file with unsaved changes, as running a program should see what the editor shows.
      */
-    private void saveModifiedTabs() {
+    void saveModifiedTabs() {
         for (var i = 0; i < tabs.getTabCount(); i++) {
             if ((tabs.getComponentAt(i) instanceof EditorTab tab) && tab.document().isModified()) {
                 saveTab(tab);
@@ -5236,7 +5291,7 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         return new ExitAnswer(choice == 0, !dontAsk.isSelected());
     }
 
-    private List<EditorTab> editorTabs() {
+    List<EditorTab> editorTabs() {
         var open = new ArrayList<EditorTab>();
         for (var i = 0; i < tabs.getTabCount(); i++) {
             if (tabs.getComponentAt(i) instanceof EditorTab tab) {
@@ -5399,6 +5454,7 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
 
         @Override
         public void started(RunController.Run run) {
+            tests.started(run);
             runPanel.started(run);
             showRunPanel();
         }
@@ -5410,8 +5466,20 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         }
 
         @Override
+        public void tested(RunController.Run run, List<TestResults.Piece> printed) {
+            runPanel.tested(run, printed);
+            for (var piece : printed) {
+                AgentTools.output(run, piece.text());
+            }
+        }
+
+        @Override
         public void finished(RunController.Run run) {
             runPanel.finished(run);
+            if (run.tests() != null) {
+                tests.finished(run);
+                AgentTools.output(run, "Tests: " + run.tests().summary() + "\n");
+            }
             AgentTools.finished(run);
             if (run == executionRun) {
                 showExecutionLine(null, null, -1);
@@ -5687,12 +5755,17 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
 
         @Override
         public void open(RunController.Run run, ConsoleLinks.Target target) {
+            if (target instanceof ConsoleLinks.Difference(var test, var expected, var actual)) {
+                TestView.showDifference(test, expected, actual);
+                return;
+            }
             var file = switch (target) {
                 case ConsoleLinks.ClassLine classLine -> {
                     var frame = new Frame(0, classLine.className(), "", classLine.sourcePath(), classLine.line());
                     yield sourceOf(frame);
                 }
                 case ConsoleLinks.FileLine(var path, _) -> fileNamed(run, path);
+                case ConsoleLinks.Difference _ -> null;
             };
             if (file == null) {
                 showMessage("No source found for " + describe(target));
@@ -5706,6 +5779,7 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         return switch (target) {
             case ConsoleLinks.ClassLine(var className, var fileName, var line) -> className + " (" + fileName + ":" + line + ")";
             case ConsoleLinks.FileLine(var path, var line) -> path + ":" + line;
+            case ConsoleLinks.Difference(var test, _, _) -> test;
         };
     }
 

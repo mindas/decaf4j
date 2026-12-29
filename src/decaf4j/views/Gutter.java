@@ -2,8 +2,10 @@ package decaf4j.views;
 
 import com.google.common.escape.Escaper;
 import com.google.common.html.HtmlEscapers;
+import decaf4j.analysis.FileAnalysis.RunPoint;
 import decaf4j.git.BlameLine;
 import decaf4j.models.Document;
+import decaf4j.testing.TestNode;
 import decaf4j.views.ColorScheme.Key;
 import java.awt.Color;
 import java.awt.Cursor;
@@ -26,6 +28,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
+import javax.swing.Icon;
 import javax.swing.JComponent;
 import javax.swing.JMenuItem;
 import javax.swing.JPopupMenu;
@@ -41,6 +44,9 @@ import javax.swing.ToolTipManager;
  * <p>A column after the numbers shows the breakpoints, as red dots (with a question mark when they have a condition),
  * and an arrow where a debugged program stopped; clicking a line's number or that column adds or removes its
  * breakpoint, and the menu edits its condition.
+ *
+ * <p>A column after that, in a file with something to run, has a run icon beside its {@code main} method and its tests,
+ * which shows how a test last went; clicking it offers to run or debug it.
  *
  * <p>In a Java file, a column after that shows where a type or method is implemented or overridden, with an arrow
  * pointing down, and where a method implements or overrides another, with one pointing up; clicking an arrow goes there.
@@ -59,6 +65,7 @@ public final class Gutter extends JComponent {
     private static final int MARKER_CHARS = 2;
     private static final int INHERITANCE_CHARS = 2;
     private static final int FOLD_CHARS = 2;
+    private static final int RUN_CHARS = 2;
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("yyyy-MM-dd").withZone(ZoneId.systemDefault());
     private static final DateTimeFormatter DATE_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZoneId.systemDefault());
 
@@ -81,6 +88,36 @@ public final class Gutter extends JComponent {
         void clicked(Inheritance arrows, boolean up, Point point);
     }
 
+    /**
+     * What a line's run icon runs, and how that last went when it is a test, or null.
+     */
+    value record RunMark(RunPoint point, TestNode.State state) {
+
+        private Icon icon() {
+            return switch (state) {
+                case PASSED -> Icons.RUN_PASSED;
+                case FAILED -> Icons.RUN_FAILED;
+                case null, default -> Icons.RUN;
+            };
+        }
+
+        private String tip() {
+            var what = (point.kind() == RunPoint.Kind.MAIN) ? "Run the program" : "Run the test";
+            return switch (state) {
+                case PASSED -> what + ": it passed";
+                case FAILED -> what + ": it failed";
+                case null, default -> what;
+            };
+        }
+    }
+
+    /**
+     * What a click on a run icon does.
+     */
+    interface RunClick {
+        void clicked(RunMark mark, Point point);
+    }
+
     private final CodeEditor editor;
 
     /**
@@ -101,6 +138,13 @@ public final class Gutter extends JComponent {
      * The lines with inheritance arrows, counted from 0.
      */
     private Map<Integer, Inheritance> inheritance = Map.of();
+
+    private RunClick runClick;
+
+    /**
+     * The lines with a run icon, counted from 0.
+     */
+    private Map<Integer, RunMark> runMarks = Map.of();
 
     /**
      * The lines with a breakpoint, counted from 0, and their conditions; an empty one for a breakpoint that always stops.
@@ -146,6 +190,10 @@ public final class Gutter extends JComponent {
                     if ((number >= 0) && (editor.folds().end(number) >= 0)) {
                         editor.toggleFold(number);
                     }
+                } else if ((event.getX() >= runLeft()) && (event.getX() < inheritanceLeft())) {
+                    if (runMarks.containsKey(number)) {
+                        runClick.clicked(runMarks.get(number), event.getPoint());
+                    }
                 } else if (event.getX() >= inheritanceLeft()) {
                     var up = inheritanceArrowAt(number, event.getX());
                     if (up != null) {
@@ -163,7 +211,9 @@ public final class Gutter extends JComponent {
                 var line = annotationAt(event.getX(), event.getY());
                 var onArrow = (event.getX() >= inheritanceLeft()) && (event.getX() < foldLeft()) &&
                     (inheritanceArrowAt(editor.shownLineAtY(event.getY()), event.getX()) != null);
-                var hand = (line != null) || onArrow;
+                var onRun = (event.getX() >= runLeft()) && (event.getX() < inheritanceLeft()) &&
+                    runMarks.containsKey(editor.shownLineAtY(event.getY()));
+                var hand = (line != null) || onArrow || onRun;
                 setCursor(Cursor.getPredefinedCursor(hand ? Cursor.HAND_CURSOR : Cursor.DEFAULT_CURSOR));
                 hover((line == null) ? null : line.commit());
             }
@@ -270,6 +320,32 @@ public final class Gutter extends JComponent {
     }
 
     /**
+     * What a click on a run icon does.
+     */
+    void onRunClick(RunClick click) {
+        runClick = click;
+    }
+
+    /**
+     * The lines with a run icon, counted from 0; the column shows when there are any.
+     */
+    void setRunMarks(Map<Integer, RunMark> marks) {
+        if (marks.equals(runMarks)) {
+            return;
+        }
+        var wider = marks.isEmpty() != runMarks.isEmpty();
+        runMarks = Map.copyOf(marks);
+        if (wider) {
+            revalidate();
+        }
+        repaint();
+    }
+
+    Map<Integer, RunMark> runMarks() {
+        return runMarks;
+    }
+
+    /**
      * Shows who last changed each line; {@code opener} opens a line's commit when its annotation is clicked.
      */
     void setBlame(List<BlameLine> lines, Consumer<BlameLine> opener) {
@@ -330,7 +406,11 @@ public final class Gutter extends JComponent {
             if ((event.getX() >= inheritanceLeft()) && (event.getX() < foldLeft())) {
                 return inheritanceTip(shown, event.getX());
             }
-            var onMarkers = (event.getX() >= annotationWidth()) && (event.getX() < inheritanceLeft());
+            if ((event.getX() >= runLeft()) && (event.getX() < inheritanceLeft())) {
+                var mark = runMarks.get(shown);
+                return (mark == null) ? null : mark.tip();
+            }
+            var onMarkers = (event.getX() >= annotationWidth()) && (event.getX() < runLeft());
             var condition = onMarkers ? breakpoints.get(shown) : null;
             if (condition == null) {
                 return null;
@@ -346,7 +426,7 @@ public final class Gutter extends JComponent {
     public Dimension getPreferredSize() {
         var digits = Math.max(MIN_DIGITS, Integer.toString(editor.document().lineCount()).length());
         var chars = digits + 3 + MARKER_CHARS + (editor.isFoldable() ? FOLD_CHARS : 0) + ((blame == null) ? 0 : ANNOTATION_CHARS) +
-            ((inheritanceClick == null) ? 0 : INHERITANCE_CHARS);
+            ((inheritanceClick == null) ? 0 : INHERITANCE_CHARS) + (runMarks.isEmpty() ? 0 : RUN_CHARS);
         return new Dimension(Math.round(chars * editor.advance()), editor.getPreferredSize().height);
     }
 
@@ -366,7 +446,8 @@ public final class Gutter extends JComponent {
         var markerWidth = Math.round(MARKER_CHARS * advance);
         var foldLeft = foldLeft();
         var inheritanceLeft = inheritanceLeft();
-        var right = inheritanceLeft - markerWidth - (0.5f * advance);
+        var runLeft = runLeft();
+        var right = runLeft - markerWidth - (0.5f * advance);
         var caretLine = editor.caret().line();
         var annotationWidth = annotationWidth();
         var lineCount = editor.document().lineCount();
@@ -386,7 +467,13 @@ public final class Gutter extends JComponent {
             var number = Integer.toString(line + 1);
             g.setColor((line == caretLine) ? Theme.color(Key.CURRENT_LINE_NUMBER) : Theme.color(Key.LINE_NUMBER));
             g.drawString(number, right - (number.length() * advance), baseline);
-            paintMarkers(g, line, top, inheritanceLeft - markerWidth - 1, markerWidth, lineHeight);
+            paintMarkers(g, line, top, runLeft - markerWidth - 1, markerWidth, lineHeight);
+            var mark = runMarks.get(line);
+            if (mark != null) {
+                var icon = mark.icon();
+                var x = runLeft + ((inheritanceLeft - runLeft - icon.getIconWidth()) / 2);
+                icon.paintIcon(this, g, x, top + ((lineHeight - icon.getIconHeight()) / 2));
+            }
             var arrows = inheritance.get(line);
             if (arrows != null) {
                 paintInheritance(g, arrows, inheritanceLeft, top, foldLeft - inheritanceLeft, lineHeight);
@@ -431,6 +518,13 @@ public final class Gutter extends JComponent {
      */
     int inheritanceLeft() {
         return foldLeft() - ((inheritanceClick == null) ? 0 : Math.round(INHERITANCE_CHARS * editor.advance()));
+    }
+
+    /**
+     * Where the run icons' column starts: where the inheritance arrows' does when there is none.
+     */
+    int runLeft() {
+        return inheritanceLeft() - (runMarks.isEmpty() ? 0 : Math.round(RUN_CHARS * editor.advance()));
     }
 
     /**
@@ -582,19 +676,9 @@ public final class Gutter extends JComponent {
      * annotations, and those removed their arrows.
      */
     private void linesChanged(int firstLine, int removedLines, int insertedLines) {
-        if (!inheritance.isEmpty() && (removedLines != insertedLines)) {
-            // A line edited stays where it is: only the lines removed beyond those put back lose their arrows.
-            var kept = firstLine + Math.min(removedLines, insertedLines);
-            var moved = new HashMap<Integer, Inheritance>();
-            for (var entry : inheritance.entrySet()) {
-                var line = entry.getKey();
-                if (line < kept) {
-                    moved.put(line, entry.getValue());
-                } else if (line >= firstLine + removedLines) {
-                    moved.put(line - removedLines + insertedLines, entry.getValue());
-                }
-            }
-            inheritance = Map.copyOf(moved);
+        if (removedLines != insertedLines) {
+            inheritance = moved(inheritance, firstLine, removedLines, insertedLines);
+            runMarks = moved(runMarks, firstLine, removedLines, insertedLines);
             repaint();
         }
         if ((blame == null) || (firstLine > blame.size())) {
@@ -603,6 +687,24 @@ public final class Gutter extends JComponent {
         blame.subList(firstLine, Math.min(firstLine + removedLines, blame.size())).clear();
         blame.addAll(firstLine, Collections.nCopies(insertedLines, null));
         repaint();
+    }
+
+    /**
+     * What lines have, moved with them: a line edited stays where it is, and only the lines removed beyond those put back
+     * lose what they have.
+     */
+    private static <T> Map<Integer, T> moved(Map<Integer, T> lines, int firstLine, int removedLines, int insertedLines) {
+        var kept = firstLine + Math.min(removedLines, insertedLines);
+        var moved = new HashMap<Integer, T>();
+        for (var entry : lines.entrySet()) {
+            var line = entry.getKey();
+            if (line < kept) {
+                moved.put(line, entry.getValue());
+            } else if (line >= firstLine + removedLines) {
+                moved.put(line - removedLines + insertedLines, entry.getValue());
+            }
+        }
+        return Map.copyOf(moved);
     }
 
     private void showMenu(MouseEvent event) {

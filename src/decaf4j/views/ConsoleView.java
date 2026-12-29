@@ -95,6 +95,7 @@ final class ConsoleView extends JPanel {
     private final JButton rerun = button(Icons.RERUN, "Rerun");
     private final JButton stop = button(Icons.STOP, null);
     private final Map<RunController.Output, SimpleAttributeSet> styles = new EnumMap<>(RunController.Output.class);
+    private final JToolBar tools = new JToolBar(SwingConstants.VERTICAL);
     private RunController.Run run;
 
     /**
@@ -156,7 +157,6 @@ final class ConsoleView extends JPanel {
                 actions.stop(run);
             }
         });
-        var tools = new JToolBar(SwingConstants.VERTICAL);
         tools.setFloatable(false);
         tools.add(rerun);
         tools.add(stop);
@@ -168,12 +168,55 @@ final class ConsoleView extends JPanel {
     }
 
     /**
+     * Takes the buttons away, for a console in a view that has them.
+     */
+    void withoutButtons() {
+        remove(tools);
+    }
+
+    void clear() {
+        text.setText("");
+        lineStart = 0;
+    }
+
+    /**
+     * Ends the line being printed, if one is.
+     */
+    void startLine() {
+        try {
+            if ((document.getLength() > 0) && !document.getText(document.getLength() - 1, 1).equals("\n")) {
+                append("\n", RunController.Output.OUT);
+            }
+        } catch (BadLocationException e) {
+            throw new IllegalStateException("The last character of a document is in it", e);
+        }
+    }
+
+    /**
+     * Adds a line that is a link as a whole.
+     */
+    void appendLink(String line, ConsoleLinks.Target target) {
+        var start = document.getLength();
+        append(line + "\n", RunController.Output.SYSTEM);
+        // What was appended may have pushed out the oldest text.
+        start = Math.min(start, document.getLength() - line.length() - 1);
+        document.setCharacterAttributes(start, line.length(), linkStyle(target), false);
+    }
+
+    private static SimpleAttributeSet linkStyle(ConsoleLinks.Target target) {
+        var style = new SimpleAttributeSet();
+        StyleConstants.setForeground(style, Theme.color(Key.LINK));
+        StyleConstants.setUnderline(style, true);
+        style.addAttribute(LINK, target);
+        return style;
+    }
+
+    /**
      * Shows a new run of the configuration, clearing what an earlier one printed.
      */
     void attach(RunController.Run newRun) {
         run = newRun;
-        text.setText("");
-        lineStart = 0;
+        clear();
         input.setText("");
         input.setEnabled(true);
         stop.setEnabled(true);
@@ -209,11 +252,8 @@ final class ConsoleView extends JPanel {
         var start = 0;
         for (var end = pending.indexOf('\n'); end >= 0; end = pending.indexOf('\n', start)) {
             for (var link : ConsoleLinks.find(pending.substring(start, end))) {
-                var style = new SimpleAttributeSet();
-                StyleConstants.setForeground(style, Theme.color(Key.LINK));
-                StyleConstants.setUnderline(style, true);
-                style.addAttribute(LINK, link.target());
-                document.setCharacterAttributes(lineStart + start + link.start(), link.end() - link.start(), style, false);
+                var at = lineStart + start + link.start();
+                document.setCharacterAttributes(at, link.end() - link.start(), linkStyle(link.target()), false);
             }
             start = end + 1;
         }

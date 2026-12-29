@@ -56,6 +56,15 @@ public sealed interface BuildImporter permits Maven, Gradle, Sbt {
     RunClasspath classpath(Path root, Path module, boolean tests, Path javaHome, Consumer<String> progress) throws IOException;
 
     /**
+     * Compiles a module's tests and returns the classpath to run them with, as {@link #classpath} does. {@code sourceSet}
+     * is the source set they are in; only Gradle has any but {@code test}.
+     */
+    default RunClasspath testClasspath(Path root, Path module, String sourceSet, Path javaHome, Consumer<String> progress)
+        throws IOException {
+        return classpath(root, module, true, javaHome, progress);
+    }
+
+    /**
      * The command that starts the tool for a project: its wrapper when it has one, else {@code variable} from the
      * environment, else {@code command} from the PATH.
      */

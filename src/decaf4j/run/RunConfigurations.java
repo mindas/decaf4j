@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Properties;
 import java.util.Set;
 import jdk.incubator.json.JsonArray;
+import jdk.incubator.json.JsonBoolean;
 import jdk.incubator.json.JsonNumber;
 import jdk.incubator.json.JsonObject;
 import jdk.incubator.json.JsonString;
@@ -39,6 +40,11 @@ public value record RunConfigurations(List<RunConfiguration> list, String select
      * The version of the JSON layout, which a later layout raises so that it can read this one.
      */
     private static final int VERSION = 1;
+
+    /**
+     * How many temporary configurations are kept.
+     */
+    private static final int MAX_TEMPORARY = 5;
 
     public RunConfigurations {
         list = List.copyOf(list);
@@ -74,7 +80,8 @@ public value record RunConfigurations(List<RunConfiguration> list, String select
     }
 
     /**
-     * Adds a configuration, or replaces the one with its name, and selects it.
+     * Adds a configuration, or replaces the one with its name, and selects it. Of temporary ones, only the last few are
+     * kept, as in IntelliJ IDEA.
      */
     public RunConfigurations put(RunConfiguration configuration) {
         var changed = new ArrayList<RunConfiguration>();
@@ -89,6 +96,11 @@ public value record RunConfigurations(List<RunConfiguration> list, String select
         }
         if (!replaced) {
             changed.add(configuration);
+        }
+        var temporary = changed.stream().filter(RunConfiguration::temporary).toList();
+        if (temporary.size() > MAX_TEMPORARY) {
+            // The oldest goes; the one put is never it, unless it was there before.
+            changed.remove(temporary.getFirst().equals(configuration) ? temporary.get(1) : temporary.getFirst());
         }
         return new RunConfigurations(changed, configuration.name());
     }
@@ -188,6 +200,8 @@ public value record RunConfigurations(List<RunConfiguration> list, String select
             members.put("environment", JsonData.text(each.environment()));
             members.put("jdkHome", JsonData.text(each.jdkHome()));
             members.put("debugAddress", JsonData.text(each.debugAddress()));
+            members.put("tests", JsonData.text(each.tests()));
+            members.put("temporary", each.temporary() ? JsonBoolean.of(true) : null);
             configurations.add(JsonData.object(members));
         }
         var members = new LinkedHashMap<String, JsonValue>();
@@ -218,7 +232,9 @@ public value record RunConfigurations(List<RunConfiguration> list, String select
                 JsonData.string(item, "workingDirectory", ""),
                 JsonData.string(item, "environment", ""),
                 JsonData.string(item, "jdkHome", ""),
-                JsonData.string(item, "debugAddress", "")
+                JsonData.string(item, "debugAddress", ""),
+                JsonData.string(item, "tests", ""),
+                JsonData.bool(item, "temporary", false)
             );
             list.add(configuration);
         }

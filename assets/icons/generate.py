@@ -166,6 +166,26 @@ ICONS = {
     "pause": lambda p: [p.shape("amber", rect(3.8, 3, 2.8, 10, 1)), p.shape("amber", rect(9.4, 3, 2.8, 10, 1))],
     "resume": lambda p: [p.line("green", "M3.2 3 V13"), p.shape("green", "M6.6 3 L13.6 8 L6.6 13 Z")],
     "rerun": lambda p: [p.line("green", circling(8, 8.4, 5.6, -20, 270)), p.solid("green", "M6.6 5.6 L10.4 8 L6.6 10.4 Z")],
+    # Tests: how one stands, in the results and beside it in the editor.
+    "testPassed": lambda p: [p.shape("green", circle(8, 8, 6)), p.line("green", "M5.3 8.2 L7.3 10.2 L10.9 6.2", 1.5)],
+    "testFailed": lambda p: [p.shape("red", circle(8, 8, 6)), p.line("red", "M5.9 5.9 L10.1 10.1 M10.1 5.9 L5.9 10.1", 1.5)],
+    "testSkipped": lambda p: [p.shape("ink", circle(8, 8, 6)), p.line("ink", "M5.4 8 H10.6", 1.5)],
+    "testStopped": lambda p: [p.shape("amber", circle(8, 8, 6)), p.line("amber", "M8 4.8 V8.6", 1.5), p.dot("amber", 8, 11, 0.95)],
+    "testWaiting": lambda p: [p.line("ink", circle(8, 8, 6), 1.1), p.dot("ink", 8, 8, 1)],
+    "testRunning": lambda p: [p.line("blue", circling(8, 8, 5.6, -20, 270)), p.dot("blue", 8, 8, 1.5)],
+    "runPassed": lambda p: [
+        p.shape("green", "M2.4 2.4 L10 7 L2.4 11.6 Z"), p.line("green", "M8.2 11.6 L10.4 13.8 L14.4 9.4", 1.6),
+    ],
+    "runFailed": lambda p: [
+        p.shape("red", "M2.4 2.4 L10 7 L2.4 11.6 Z"), p.line("red", "M9.6 9.8 L13.8 14 M13.8 9.8 L9.6 14", 1.6),
+    ],
+    "rerunFailed": lambda p: [
+        p.line("green", arc(8, 8, 5.6, 60, 330) + " " + head(12.9, 5.3, 72, 3)),
+        p.line("red", "M10.2 10.2 L14.2 14.2 M14.2 10.2 L10.2 14.2", 1.6), p.solid("green", "M6.4 5.2 L10.2 7.6 L6.4 10 Z"),
+    ],
+    "expandAll": lambda p: [p.line("ink", "M2.5 8 H13.5 M8 5.6 V1.8 " + head(8, 1.8, 270) + " M8 10.4 V14.2 " + head(8, 14.2, 90))],
+    "collapseAll": lambda p: [p.line("ink", "M2.5 8 H13.5 M8 1.6 V5.6 " + head(8, 5.6, 90) + " M8 14.4 V10.4 " + head(8, 10.4, 270))],
+    "clock": lambda p: [p.shape("blue", circle(8, 8, 6)), p.line("blue", "M8 4.6 V8 L10.4 9.6")],
     "stepOver": lambda p: [p.line("blue", arc(8, 9.4, 5, 180, 360) + " " + head(13, 9.6, 90)), p.dot("blue", 8, 13, 1.4)],
     "stepInto": lambda p: [p.line("blue", "M8 1.8 V9.6 " + head(8, 9.6, 90)), p.dot("blue", 8, 13.2, 1.4)],
     "stepOut": lambda p: [p.line("blue", "M8 10 V2.2 " + head(8, 2.2, -90)), p.dot("blue", 8, 13.2, 1.4)],

@@ -2,8 +2,15 @@ package decaf4j.run;
 
 import decaf4j.buildtools.BuildTool;
 import java.io.IOException;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -14,6 +21,11 @@ public final class JavaFiles {
 
     private static final Pattern COMMENTS = Pattern.compile("/\\*.*?\\*/|//[^\\n]*", Pattern.DOTALL);
     private static final Pattern PACKAGE = Pattern.compile("^\\s*package\\s+([\\p{javaJavaIdentifierPart}.]+)\\s*;", Pattern.MULTILINE);
+
+    /**
+     * The folders builds write to.
+     */
+    private static final Set<String> BUILT = Set.of("target", "build", "out", "node_modules");
 
     private JavaFiles() {
     }
@@ -55,7 +67,8 @@ public final class JavaFiles {
             if (!folder.startsWith(normalRoot)) {
                 return null;
             }
-            var sbtProject = sbt && (Files.isDirectory(folder.resolve("src/main")) || Files.isDirectory(folder.resolve("src/test")));
+            var sbtProject = sbt &&
+                (Files.isDirectory(folder.resolve("src/main")) || Files.isDirectory(folder.resolve("src/test")) || isPlay(folder));
             if ((BuildTool.of(folder) != null) || sbtProject) {
                 return folder;
             }
@@ -71,10 +84,89 @@ public final class JavaFiles {
     }
 
     /**
-     * Whether a file is a test source of its module, under {@code src/test}, so it runs with the test classpath.
+     * Whether a folder is laid out as a Play application, with its code in {@code app} and its settings in {@code conf}.
+     */
+    private static boolean isPlay(Path folder) {
+        return Files.isDirectory(folder.resolve("app")) && Files.isDirectory(folder.resolve("conf"));
+    }
+
+    /**
+     * Whether a file is a test source of its module, so it runs with the test classpath; see {@link #testSourceSet}.
      */
     public static boolean isTest(Path module, Path file) {
-        return file.toAbsolutePath().normalize().startsWith(module.resolve("src").resolve("test"));
+        return testSourceSet(module, file) != null;
+    }
+
+    /**
+     * The source set a test source, or a folder of them, is in: the folder's name under the module's {@code src}, such as
+     * {@code test} or a Gradle build's {@code integrationTest}, or {@code test} for a file in the {@code test} folder of
+     * the module itself, where Play keeps its tests. Null when it is no test source.
+     */
+    public static String testSourceSet(Path module, Path file) {
+        var normal = file.toAbsolutePath().normalize();
+        var normalModule = module.toAbsolutePath().normalize();
+        if (!normal.startsWith(normalModule) || normal.equals(normalModule)) {
+            return null;
+        }
+        var below = normalModule.relativize(normal);
+        if (below.startsWith("test")) {
+            return "test";
+        }
+        if (!below.startsWith("src") || (below.getNameCount() < 2)) {
+            return null;
+        }
+        var set = below.getName(1).toString();
+        return set.toLowerCase(Locale.ROOT).contains("test") ? set : null;
+    }
+
+    /**
+     * The folder the packages of a source file start in: its own, less its package's folders. Throws when the file cannot
+     * be read.
+     */
+    public static Path sourceRoot(Path file) throws IOException {
+        var folder = file.toAbsolutePath().normalize().getParent();
+        var packageName = packageName(file);
+        if (packageName.isEmpty()) {
+            return folder;
+        }
+        var packagePath = Path.of(packageName.replace('.', '/'));
+        if (!folder.endsWith(packagePath)) {
+            return folder;
+        }
+        for (var i = 0; i < packagePath.getNameCount(); i++) {
+            folder = folder.getParent();
+        }
+        return folder;
+    }
+
+    /**
+     * The Java files in a folder and below it, leaving out hidden folders and those builds write to.
+     */
+    public static List<Path> below(Path folder) throws IOException {
+        var found = new ArrayList<Path>();
+        Files.walkFileTree(folder, new SimpleFileVisitor<>() {
+            @Override
+            public FileVisitResult preVisitDirectory(Path each, BasicFileAttributes attributes) {
+                var name = String.valueOf(each.getFileName());
+                var skipped = !each.equals(folder) && (name.startsWith(".") || BUILT.contains(name));
+                return skipped ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) {
+                if (file.toString().endsWith(".java")) {
+                    found.add(file);
+                }
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFileFailed(Path file, IOException e) {
+                return FileVisitResult.CONTINUE;
+            }
+        });
+        found.sort(null);
+        return found;
     }
 
     /**

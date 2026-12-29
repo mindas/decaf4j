@@ -5,6 +5,8 @@ import com.google.common.io.RecursiveDeleteOption;
 import decaf4j.buildtools.BuildImporter;
 import decaf4j.buildtools.BuildTool;
 import decaf4j.buildtools.Jdk;
+import decaf4j.buildtools.ProjectLibraries;
+import decaf4j.buildtools.RunClasspath;
 import decaf4j.debug.Breakpoints;
 import decaf4j.debug.DebugSession;
 import decaf4j.debug.Frame;
@@ -19,6 +21,12 @@ import decaf4j.run.JavaFiles;
 import decaf4j.run.Launch;
 import decaf4j.run.RunConfiguration;
 import decaf4j.run.RunConfigurations;
+import decaf4j.testing.TestEvent;
+import decaf4j.testing.TestLibraries;
+import decaf4j.testing.TestLink;
+import decaf4j.testing.TestResults;
+import decaf4j.testing.TestSelector;
+import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -28,13 +36,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import javax.swing.SwingUtilities;
 
 /**
@@ -69,6 +80,13 @@ public final class RunController {
          * A run ended: its program exited, was stopped, or never started.
          */
         void finished(Run run);
+
+        /**
+         * Tests of a run went on: its {@link Run#tests} changed, and {@code printed} was added to what they printed. For a
+         * run of tests, this has all its output, which {@link #output} is not called for.
+         */
+        default void tested(Run run, List<TestResults.Piece> printed) {
+        }
 
         void showMessage(String text);
 
@@ -107,7 +125,13 @@ public final class RunController {
         private final boolean debug;
         private final ExecutorService commands;
         private final Object lock = new Object();
-        private final ConcurrentLinkedQueue<Piece> pending = new ConcurrentLinkedQueue<>();
+        private final TestResults tests;
+
+        /**
+         * What to run of its configuration's tests, as when those that failed are run again; empty for all.
+         */
+        private final List<TestSelector> only;
+        private final ConcurrentLinkedQueue<Item> pending = new ConcurrentLinkedQueue<>();
         private final AtomicBoolean flushScheduled = new AtomicBoolean();
         private Thread worker;
         private RunningProcess process;
@@ -118,8 +142,10 @@ public final class RunController {
         private volatile Integer exitCode;
         private volatile Pause pause;
 
-        private Run(int id, RunConfiguration configuration, boolean debug, CpuUse.Use running) {
+        private Run(int id, RunConfiguration configuration, boolean debug, List<TestSelector> only, CpuUse.Use running) {
             this.id = id;
+            this.only = List.copyOf(only);
+            tests = (configuration.kind() == RunConfiguration.Kind.TEST) ? new TestResults(configuration.name()) : null;
             this.configuration = configuration;
             this.debug = debug;
             commands = debug ? Executors.newSingleThreadExecutor(CpuUse.virtualThreads("debug-" + id, running)) : null;
@@ -142,6 +168,20 @@ public final class RunController {
          */
         public boolean isDebug() {
             return debug;
+        }
+
+        /**
+         * How the tests go, on the event dispatch thread; null when the run runs none.
+         */
+        public TestResults tests() {
+            return tests;
+        }
+
+        /**
+         * Whether the run is of all the tests of a file or folder, not of some chosen.
+         */
+        public boolean isWhole() {
+            return only.isEmpty() && configuration.tests().isEmpty();
         }
 
         /**
@@ -183,10 +223,26 @@ public final class RunController {
         }
     }
 
-    private value record Piece(String text, Output kind) {
+    /**
+     * What a run's threads hand to the window, in the order it happened.
+     */
+    private sealed interface Item {
     }
 
+    private value record Piece(String text, Output kind) implements Item {
+    }
+
+    private value record Tested(TestEvent event) implements Item {
+    }
+
+    /**
+     * How long after the tests' JVM ended the last of what it said may take to arrive.
+     */
+    private static final int LAST_WORDS_MILLIS = 5000;
+
     private static final int ATTACH_TIMEOUT_MILLIS = 10_000;
+
+    private static final int FLUSHED_AT_ONCE = 2000;
 
     private final View view;
     private final Map<String, String> environment;
@@ -204,6 +260,7 @@ public final class RunController {
     private volatile Breakpoints breakpoints = Breakpoints.none();
     private volatile ProjectSettings settings = ProjectSettings.DEFAULT;
     private volatile List<Path> projectLibraries = List.of();
+    private volatile Supplier<List<Path>> sourceRoots = List::of;
     private Path root;
 
     public RunController(View view) {
@@ -249,6 +306,14 @@ public final class RunController {
     public void projectChanged(ProjectSettings newSettings, List<Path> libraries) {
         settings = newSettings;
         projectLibraries = List.copyOf(libraries);
+    }
+
+    /**
+     * Where to ask for the project's source folders, which tests compiled without a build may use classes of. It is asked
+     * on a run's thread.
+     */
+    public void useSourceRoots(Supplier<List<Path>> roots) {
+        sourceRoots = roots;
     }
 
     public RunConfigurations configurations() {
@@ -339,12 +404,52 @@ public final class RunController {
     }
 
     /**
+     * Runs, or debugs, tests of a file or folder: those {@code selectors} name, or all there with none. The configuration
+     * for it is made if there is none, temporary, and selected.
+     */
+    public Run runTests(Path file, List<TestSelector> selectors, boolean debug) {
+        var configuration = testConfigurationFor(file, selectors);
+        update(configurations.put(configuration));
+        return start(configuration, debug);
+    }
+
+    /**
+     * The configuration that runs tests of a file or folder: one already made for them, else a new one named after them.
+     */
+    public RunConfiguration testConfigurationFor(Path file, List<TestSelector> selectors) {
+        var relative = JavaFiles.relative(root, file);
+        var tests = TestSelector.format(selectors);
+        for (var each : configurations.list()) {
+            if ((each.kind() == RunConfiguration.Kind.TEST) && each.file().equals(relative) && each.tests().equals(tests)) {
+                return each;
+            }
+        }
+        String name;
+        if (!selectors.isEmpty()) {
+            name = selectors.getFirst().label() + ((selectors.size() == 1) ? "" : " and " + (selectors.size() - 1) + " more");
+        } else if (Files.isDirectory(file)) {
+            name = "Tests in " + (relative.isEmpty() ? file.getFileName() : relative);
+        } else {
+            name = MoreFiles.getNameWithoutExtension(file);
+        }
+        return RunConfiguration.ofTests(configurations.freeName(name), relative, tests);
+    }
+
+    /**
+     * Runs again, in the mode they ran in, the tests of a run that failed. Does nothing when none did.
+     */
+    public Run rerunFailed(Run run) {
+        var failed = (run.tests() == null) ? List.<TestSelector>of() : run.tests().failedSelectors();
+        return failed.isEmpty() ? null : start(run.configuration(), run.isDebug(), failed);
+    }
+
+    /**
      * The configuration that runs a file: one already made for it, else a new one named after its class.
      */
     public RunConfiguration configurationFor(Path file) {
         var relative = JavaFiles.relative(root, file);
         for (var each : configurations.list()) {
-            if (each.file().equals(relative)) {
+            if (each.file().equals(relative) && (each.kind() != RunConfiguration.Kind.TEST)) {
                 return each;
             }
         }
@@ -371,7 +476,11 @@ public final class RunController {
     }
 
     private Run start(RunConfiguration configuration, boolean debug) {
-        var run = new Run(runIds.incrementAndGet(), configuration, debug, running.withDetail(configuration.name()));
+        return start(configuration, debug, List.of());
+    }
+
+    private Run start(RunConfiguration configuration, boolean debug, List<TestSelector> only) {
+        var run = new Run(runIds.incrementAndGet(), configuration, debug, only, running.withDetail(configuration.name()));
         runs.add(run);
         view.started(run);
         var folder = root;
@@ -703,11 +812,17 @@ public final class RunController {
             return;
         }
         DebugSession.Listening listening = null;
+        TestLink link = null;
         try {
+            if (run.tests != null) {
+                link = new TestLink();
+            }
+            var tests = link;
+            var heard = new CountDownLatch((tests == null) ? 0 : 1);
             Launch launch;
             // Compiling for the run, by the build or for the debugger, can take a while; the program itself is the run panel's.
             try (var _ = activities.start("Preparing " + run.configuration().name())) {
-                launch = launch(run, folder);
+                launch = (tests == null) ? launch(run, folder) : launchTests(run, folder, tests);
             }
             if (launch == null) {
                 end(run, null);
@@ -726,6 +841,7 @@ public final class RunController {
 
                 @Override
                 public void exited(int exitCode) {
+                    awaitQuietly(heard);
                     var how = wasStopped(run) ? "Process stopped, exit code " : "Process finished with exit code ";
                     emit(run, "\n" + how + exitCode + "\n", Output.SYSTEM);
                     end(run, exitCode);
@@ -740,6 +856,15 @@ public final class RunController {
                 var env = new HashMap<String, String>(environment);
                 env.putAll(launch.environment());
                 run.process = RunningProcess.start(launch.command(), launch.directory(), env, listener);
+            }
+            if (tests != null) {
+                RunningProcess process;
+                synchronized (run.lock) {
+                    process = run.process;
+                }
+                // The link is closed by the thread that reads it.
+                link = null;
+                Thread.ofVirtual().name("tests-" + run.id()).start(() -> hear(run, tests, process, heard));
             }
             if (listening != null) {
                 connect(run, listening);
@@ -758,6 +883,39 @@ public final class RunController {
         } finally {
             if (listening != null) {
                 listening.close();
+            }
+            closeQuietly(link);
+        }
+    }
+
+    /**
+     * Passes on what a run's tests say, until their JVM hangs up.
+     */
+    private void hear(Run run, TestLink link, RunningProcess process, CountDownLatch heard) {
+        try {
+            link.read(process::isAlive, event -> post(run, new Tested(event)));
+        } catch (IOException | IllegalArgumentException e) {
+            emit(run, "Cannot follow the tests any more: " + describe(e) + "\n", Output.ERROR);
+        } finally {
+            closeQuietly(link);
+            heard.countDown();
+        }
+    }
+
+    private static void awaitQuietly(CountDownLatch latch) {
+        try {
+            latch.await(LAST_WORDS_MILLIS, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException _) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static void closeQuietly(TestLink link) {
+        if (link != null) {
+            try {
+                link.close();
+            } catch (IOException _) {
+                // It is not listened to any more either way.
             }
         }
     }
@@ -865,11 +1023,7 @@ public final class RunController {
             throw new IOException("Open a project folder first");
         }
         var project = settings;
-        Jdk projectJdk = null;
-        if (configuration.jdkHome().isEmpty()) {
-            projectJdk = Jdk.chosen(project.jdkHome(), project.jdkVersion(), () -> Jdk.installed(environment));
-        }
-        var jdk = Launch.jdk(configuration, projectJdk, environment);
+        var jdk = jdk(configuration);
         var file = configuration.file().isEmpty() ? null : JavaFiles.resolve(folder, configuration.file());
         if (configuration.kind() == RunConfiguration.Kind.SOURCE_FILE) {
             if ((file == null) || !Files.isRegularFile(file)) {
@@ -902,13 +1056,158 @@ public final class RunController {
         if (wasStopped(run)) {
             return null;
         }
-        var compiler = classpath.jdk();
-        if (configuration.jdkHome().isEmpty() && (compiler != null) && (compiler.feature() > jdk.feature())) {
-            // Classes compiled on a newer JDK may not load on an older one.
-            emit(run, "Running on Java " + compiler.version() + ", which " + tool.label() + " compiled with\n", Output.SYSTEM);
-            jdk = compiler;
+        return Launch.mainClass(configuration, folder, module, runtime(run, jdk, classpath, tool), classpath.entries(), mainClass);
+    }
+
+    private Jdk jdk(RunConfiguration configuration) throws IOException {
+        var project = settings;
+        Jdk projectJdk = null;
+        if (configuration.jdkHome().isEmpty()) {
+            projectJdk = Jdk.chosen(project.jdkHome(), project.jdkVersion(), () -> Jdk.installed(environment));
         }
-        return Launch.mainClass(configuration, folder, module, jdk, classpath.entries(), mainClass);
+        return Launch.jdk(configuration, projectJdk, environment);
+    }
+
+    /**
+     * The JDK to run a module's classes on: {@code jdk}, unless the build compiled them with a newer one and the
+     * configuration names none, as they may not load on an older one.
+     */
+    private Jdk runtime(Run run, Jdk jdk, RunClasspath classpath, BuildTool tool) {
+        var compiler = classpath.jdk();
+        if (!run.configuration().jdkHome().isEmpty() || (compiler == null) || (compiler.feature() <= jdk.feature())) {
+            return jdk;
+        }
+        emit(run, "Running on Java " + compiler.version() + ", which " + tool.label() + " compiled with\n", Output.SYSTEM);
+        return compiler;
+    }
+
+    /**
+     * The command that runs a configuration's tests, compiled by the module's build or, in a project without one, by
+     * javac with the project's libraries; null when the run was stopped meanwhile. Throws when they cannot run.
+     */
+    private Launch launchTests(Run run, Path folder, TestLink link) throws IOException {
+        if (folder == null) {
+            throw new IOException("Open a project folder first");
+        }
+        var configuration = run.configuration();
+        var at = JavaFiles.resolve(folder, configuration.file());
+        if (!Files.exists(at)) {
+            throw new IOException("No such file or folder: " + at);
+        }
+        var jdk = jdk(configuration);
+        var selectors = run.only.isEmpty() ? TestSelector.parse(configuration.tests()) : run.only;
+        if (selectors.isEmpty()) {
+            selectors = List.of(allIn(at));
+        }
+        var tool = BuildTool.of(folder);
+        var scratch = scratch(run, "decaf4j-tests");
+        var directory = folder;
+        List<Path> classpath;
+        if (tool == null) {
+            classpath = compileTests(run, folder, at, jdk, scratch);
+        } else {
+            // A folder with a build of its own is a module, which JavaFiles finds from a file in it.
+            var module = JavaFiles.module(folder, Files.isDirectory(at) ? at.resolve("any") : at);
+            directory = (module == null) ? folder : module;
+            var set = JavaFiles.testSourceSet(directory, at);
+            var name = directory.equals(folder) ? folder.getFileName().toString() : JavaFiles.relative(folder, directory);
+            emit(run, "Compiling " + name + " with its tests with " + tool.label() + "\n", Output.SYSTEM);
+            var built = BuildImporter.of(tool, environment)
+                .testClasspath(
+                    folder,
+                    directory,
+                    (set == null) ? "test" : set,
+                    jdk.home(),
+                    line -> emit(run, line + "\n", buildOutput(line))
+                );
+            jdk = runtime(run, jdk, built, tool);
+            classpath = new ArrayList<>(built.entries());
+        }
+        if ((classpath == null) || wasStopped(run)) {
+            return null;
+        }
+        var maven = ProjectLibraries.standard(environment);
+        classpath.addAll(TestLibraries.missing(classpath, maven, line -> emit(run, line + "\n", Output.SYSTEM)));
+        var lines = new ArrayList<String>();
+        var searched = false;
+        for (var selector : selectors) {
+            var isPackage = selector instanceof TestSelector.Package;
+            searched |= isPackage;
+            if (!isPackage || !selector.equals(new TestSelector.Package(""))) {
+                lines.add(selector.line());
+            }
+        }
+        if (searched) {
+            // The folders of classes that are the module's own, among which are its tests'.
+            for (var entry : classpath) {
+                if (Files.isDirectory(entry) && (entry.startsWith(directory) || entry.startsWith(scratch))) {
+                    lines.add("root\t" + entry);
+                }
+            }
+        }
+        var selection = Files.write(scratch.resolve("selection.txt"), lines);
+        var arguments = List.of(Integer.toString(link.port()), link.token(), selection.toString());
+        return wasStopped(run) ? null : Launch.tests(configuration, folder, directory, jdk, classpath, arguments);
+    }
+
+    /**
+     * What selects all tests of a file or a folder: the file's class; the folder's package, or everything when packages
+     * start at the folder or below it.
+     */
+    private static TestSelector allIn(Path at) throws IOException {
+        if (!Files.isDirectory(at)) {
+            return new TestSelector.Type(JavaFiles.mainClass(at));
+        }
+        var files = JavaFiles.below(at);
+        if (files.isEmpty()) {
+            throw new IOException("There are no Java files in " + at);
+        }
+        var sourceRoot = JavaFiles.sourceRoot(files.getFirst());
+        if (!at.startsWith(sourceRoot) || at.equals(sourceRoot)) {
+            return new TestSelector.Package("");
+        }
+        return new TestSelector.Package(sourceRoot.relativize(at).toString().replace(File.separatorChar, '.'));
+    }
+
+    /**
+     * Compiles the tests of a file or folder, with the project's own classes they use, into a scratch folder; returns the
+     * classpath to run them with, or null when the run was stopped meanwhile.
+     */
+    private List<Path> compileTests(Run run, Path folder, Path at, Jdk jdk, Path scratch) throws IOException {
+        var files = Files.isDirectory(at) ? JavaFiles.below(at) : List.of(at);
+        if (files.isEmpty()) {
+            throw new IOException("There are no Java files in " + at);
+        }
+        var roots = new ArrayList<Path>();
+        roots.add(JavaFiles.sourceRoot(files.getFirst()));
+        for (var each : sourceRoots.get()) {
+            if (!roots.contains(each)) {
+                roots.add(each);
+            }
+        }
+        var classes = Files.createDirectories(scratch.resolve("classes"));
+        var libraries = projectLibraries;
+        var compile = Launch.compile(folder, jdk, settings.languageLevel(), files, roots, libraries, classes);
+        if (!compile(run, compile)) {
+            return null;
+        }
+        var classpath = new ArrayList<Path>();
+        classpath.add(classes);
+        // Files the tests read as resources lie beside the sources.
+        classpath.addAll(roots);
+        classpath.addAll(libraries);
+        return classpath;
+    }
+
+    /**
+     * A temporary folder for a run, removed when it ends.
+     */
+    private static Path scratch(Run run, String name) throws IOException {
+        var scratch = Files.createTempDirectory(name);
+        synchronized (run.lock) {
+            run.scratch = scratch;
+        }
+        return scratch;
     }
 
     /**
@@ -917,12 +1216,17 @@ public final class RunController {
      * was stopped meanwhile.
      */
     private Launch compileForDebugging(Run run, RunConfiguration configuration, Path folder, Jdk jdk) throws IOException {
-        var classes = Files.createTempDirectory("decaf4j-debug");
-        synchronized (run.lock) {
-            run.scratch = classes;
-        }
+        var classes = scratch(run, "decaf4j-debug");
         var compiled = Launch.compiledSourceFile(configuration, folder, jdk, classes);
-        emit(run, compiled.compile().commandLine() + "\n", Output.SYSTEM);
+        return compile(run, compiled.compile()) ? compiled.run() : null;
+    }
+
+    /**
+     * Runs javac for a run, with what it says in the run's console; false when the run was stopped meanwhile. Throws when
+     * the code does not compile.
+     */
+    private boolean compile(Run run, Launch compile) throws IOException {
+        emit(run, compile.commandLine() + "\n", Output.SYSTEM);
         var exit = new CompletableFuture<Integer>();
         var listener = new RunningProcess.Listener() {
             @Override
@@ -935,7 +1239,6 @@ public final class RunController {
                 exit.complete(exitCode);
             }
         };
-        var compile = compiled.compile();
         var javac = RunningProcess.start(compile.command(), compile.directory(), environment, listener);
         try {
             var code = exit.get();
@@ -944,11 +1247,11 @@ public final class RunController {
             }
         } catch (InterruptedException _) {
             javac.stop();
-            return null;
+            return false;
         } catch (ExecutionException e) {
             throw new IOException("javac failed: " + e.getCause().getMessage(), e);
         }
-        return wasStopped(run) ? null : compiled.run();
+        return !wasStopped(run);
     }
 
     private static Output buildOutput(String line) {
@@ -974,7 +1277,11 @@ public final class RunController {
      * gets them in one go, at most one hand-over waiting at a time.
      */
     private void emit(Run run, String text, Output kind) {
-        run.pending.add(new Piece(text, kind));
+        post(run, new Piece(text, kind));
+    }
+
+    private void post(Run run, Item item) {
+        run.pending.add(item);
         if (run.flushScheduled.compareAndSet(false, true)) {
             SwingUtilities.invokeLater(() -> flush(run));
         }
@@ -982,9 +1289,16 @@ public final class RunController {
 
     private void flush(Run run) {
         run.flushScheduled.set(false);
+        if (run.tests != null) {
+            flushTests(run);
+            return;
+        }
         var text = new StringBuilder();
         Output kind = null;
-        for (var piece = run.pending.poll(); piece != null; piece = run.pending.poll()) {
+        for (var item = run.pending.poll(); item != null; item = run.pending.poll()) {
+            if (!(item instanceof Piece piece)) {
+                continue;
+            }
             if ((kind != null) && (piece.kind() != kind)) {
                 view.output(run, text.toString(), kind);
                 text.setLength(0);
@@ -995,6 +1309,40 @@ public final class RunController {
         if (kind != null) {
             view.output(run, text.toString(), kind);
         }
+    }
+
+    /**
+     * Takes what a run of tests handed over into its results, at most a part of it at a time so that the window stays
+     * alive while tests print much.
+     */
+    private void flushTests(Run run) {
+        var printed = new ArrayList<TestResults.Piece>();
+        for (var i = 0; i < FLUSHED_AT_ONCE; i++) {
+            var item = run.pending.poll();
+            if (item == null) {
+                break;
+            }
+            var piece = switch (item) {
+                case Tested(var event) -> run.tests.apply(event);
+                case Piece(var text, var kind) -> run.tests.print(run.tests.root(), kindOf(kind), text);
+            };
+            if (piece != null) {
+                printed.add(piece);
+            }
+        }
+        view.tested(run, printed);
+        if (!run.pending.isEmpty() && run.flushScheduled.compareAndSet(false, true)) {
+            SwingUtilities.invokeLater(() -> flush(run));
+        }
+    }
+
+    private static TestResults.Kind kindOf(Output kind) {
+        return switch (kind) {
+            case OUT -> TestResults.Kind.OUT;
+            case ERROR -> TestResults.Kind.ERROR;
+            case INPUT -> TestResults.Kind.INPUT;
+            case SYSTEM -> TestResults.Kind.NOTE;
+        };
     }
 
     private void end(Run run, Integer exitCode) {
@@ -1012,7 +1360,12 @@ public final class RunController {
         }
         SwingUtilities.invokeLater(() -> {
             // Output queued before the end is shown first.
-            flush(run);
+            do {
+                flush(run);
+            } while (!run.pending.isEmpty());
+            if (run.tests != null) {
+                run.tests.end();
+            }
             run.pause = null;
             run.running = false;
             runs.remove(run);

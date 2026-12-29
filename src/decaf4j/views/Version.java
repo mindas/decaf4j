@@ -22,6 +22,13 @@ public value record Version(String label, Document.Text text, Path path) {
     }
 
     /**
+     * A text that is no file's, named as one for its language.
+     */
+    static Version of(String label, String name, String text) {
+        return new Version(label, new Document.Text(text, StandardCharsets.UTF_8, false), Path.of(name));
+    }
+
+    /**
      * The label followed by the file's name, for a pane's title.
      */
     String title() {

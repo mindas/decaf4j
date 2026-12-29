@@ -78,6 +78,7 @@ enum DefaultKeymap {
         change(IdeAction.DEBUG, "ctrl D"),
         change(IdeAction.DEBUG_CURRENT_FILE, "ctrl shift D"),
         change(IdeAction.ATTACH_DEBUGGER, "alt shift F5"),
+        change(IdeAction.RERUN_TESTS, "ctrl meta R", "alt shift R"),
         change(IdeAction.RUN_PANEL, "meta 4"),
         change(IdeAction.PROJECT_PANEL, "meta 1"),
         change(IdeAction.RESUME, "meta alt R", "F9"),

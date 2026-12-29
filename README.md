@@ -48,6 +48,17 @@ To open something specific:
 With several monitors, the window opens on the one your terminal is on. On macOS or Wayland, or without `xprop` and
 `xwininfo`, it opens on the one the mouse pointer is on.
 
+### Running tests
+
+Run icons beside JUnit tests and their classes run or debug them, and show afterwards how each went. **Run Current File**
+runs the test at the caret; the project tree's menu runs a folder's tests. The results show each test's own output and,
+for a failed comparison, the difference between what was expected and what came; the run panel's buttons run only the
+failed ones again. JUnit 3 to 6 work, compiled by the project's Maven, Gradle or sbt build, or by decaf4j itself in a
+project without one.
+
+The JUnit Platform's launcher, which Maven and Gradle add only while they run tests, is taken from the cache the project's
+JUnit is in. When it isn't there, Gradle or Maven downloads it.
+
 ### Profiling a running program
 
 The **Profile** menu works on any JVM you run (Java 11 or newer), whether or not decaf4j started it, with no flags or agent:
