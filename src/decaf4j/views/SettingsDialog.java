@@ -61,9 +61,11 @@ import javax.swing.JList;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
+import javax.swing.JSpinner;
 import javax.swing.JTextField;
 import javax.swing.KeyStroke;
 import javax.swing.ListSelectionModel;
+import javax.swing.SpinnerNumberModel;
 import javax.swing.SwingUtilities;
 import javax.swing.UIManager;
 import javax.swing.WindowConstants;
@@ -155,6 +157,7 @@ final class SettingsDialog extends JDialog {
     });
     private final JCheckBox documentationOnHover = new JCheckBox("Show a name's documentation when the mouse rests on it");
     private final JCheckBox parametersAsTyped = new JCheckBox("Show a call's parameters as its arguments are typed");
+    private final JSpinner historyDays = new JSpinner(new SpinnerNumberModel(1, 1, IdeSettings.MAX_HISTORY_DAYS, 1));
     private final JCheckBox confirmExit = new JCheckBox("Confirm before exiting decaf4j");
 
     /**
@@ -248,6 +251,7 @@ final class SettingsDialog extends JDialog {
         agentsInEditor.setSelected(settings.agentsInEditor());
         documentationOnHover.setSelected(settings.insight().documentationOnHover());
         parametersAsTyped.setSelected(settings.insight().parametersAsTyped());
+        historyDays.setValue(settings.historyDays());
         confirmExit.setSelected(settings.confirmExit());
         reopenProjects.setSelectedIndex(settings.reopenProjects().ordinal());
         for (var work : Work.switchables()) {
@@ -393,6 +397,10 @@ final class SettingsDialog extends JDialog {
         return parametersAsTyped;
     }
 
+    JSpinner historyDaysField() {
+        return historyDays;
+    }
+
     JCheckBox confirmExitBox() {
         return confirmExit;
     }
@@ -493,6 +501,7 @@ final class SettingsDialog extends JDialog {
                 .withReopenTerminals(reopenTerminals.isSelected())
                 .withAgentsInEditor(agentsInEditor.isSelected())
                 .withInsight(new IdeSettings.CodeInsight(documentationOnHover.isSelected(), parametersAsTyped.isSelected()))
+                .withHistoryDays((Integer) historyDays.getValue())
                 .withConfirmExit(confirmExit.isSelected())
                 .withReopenProjects(ReopenProjects.values()[reopenProjects.getSelectedIndex()]);
             for (var entry : workBoxes.entrySet()) {
@@ -697,11 +706,19 @@ final class SettingsDialog extends JDialog {
     }
 
     /**
-     * The Code Editing page: what the editor shows about the code by itself.
+     * The Code Editing page: what the editor shows about the code by itself, and how long local history is kept.
      */
     private JComponent codeEditingPage() {
         var hint = new JLabel("<html>Each also shows when asked for, by the keys of Quick Documentation and Parameter Info.</html>");
         hint.setForeground(Theme.hint());
+        var historyRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        historyRow.add(new JLabel("Keep local history for "));
+        historyRow.add(historyDays);
+        historyRow.add(new JLabel(" days"));
+        var historyHint = new JLabel("""
+            <html>Local history keeps what each file of a project was before it changed, in decaf4j or by any other program,
+            in decaf4j's own cache folder and apart from git. Background Work turns it off.</html>""");
+        historyHint.setForeground(Theme.hint());
         var choices = new JPanel(new GridBagLayout());
         var at = new GridBagConstraints();
         at.gridx = 0;
@@ -712,6 +729,10 @@ final class SettingsDialog extends JDialog {
         choices.add(documentationOnHover, at);
         choices.add(parametersAsTyped, at);
         choices.add(hint, at);
+        at.insets = new Insets(12, 0, 8, 0);
+        choices.add(historyRow, at);
+        at.insets = new Insets(0, 0, 8, 0);
+        choices.add(historyHint, at);
         var page = new JPanel(new BorderLayout());
         page.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
         page.add(choices, BorderLayout.NORTH);

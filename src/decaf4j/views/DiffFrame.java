@@ -1,24 +1,14 @@
 package decaf4j.views;
 
 import decaf4j.diff.ChangeSteps;
-import decaf4j.diff.Hunk;
-import decaf4j.diff.TwoWayDiff;
 import decaf4j.diff.WhitespaceMode;
 import decaf4j.models.Document;
-import decaf4j.models.Pos;
 import java.awt.BorderLayout;
-import java.awt.Color;
-import java.awt.GridBagConstraints;
-import java.awt.GridBagLayout;
 import java.awt.event.ActionEvent;
-import java.awt.event.FocusAdapter;
-import java.awt.event.FocusEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.EnumMap;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.BooleanSupplier;
@@ -30,7 +20,6 @@ import javax.swing.JComboBox;
 import javax.swing.JComponent;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
-import javax.swing.JPanel;
 import javax.swing.JToolBar;
 import javax.swing.KeyStroke;
 import javax.swing.SwingUtilities;
@@ -97,11 +86,7 @@ public final class DiffFrame extends JFrame {
 
     private static final int SAVED_CHECK_MS = 500;
 
-    private DiffPane left;
-    private DiffPane right;
-    private Side leftSide;
-    private Side rightSide;
-    private JPanel center;
+    private DiffBody body;
     private final JLabel summary = new JLabel();
 
     /**
@@ -123,32 +108,17 @@ public final class DiffFrame extends JFrame {
     private int fileRequests;
 
     /**
-     * Its listener on the documents it edits, which outlive it, kept to be removed when it closes.
-     */
-    private final Document.Listener edited = (_, _, _) -> textEdited();
-
-    /**
      * Keeps the editable sides' titles saying whether they are saved: the file can be saved from its tab in the main
      * window, which changes no text here.
      */
-    private final Timer savedCheck = new Timer(SAVED_CHECK_MS, _ -> updateTitles());
+    private final Timer savedCheck = new Timer(SAVED_CHECK_MS, _ -> body.updateTitles());
 
-    private final List<JComponent> connectors = new ArrayList<>();
-    private TwoWayDiff diff;
     private WhitespaceMode mode = WhitespaceMode.EXACT;
-    private Map<Integer, Hunk> insertedAtLeft = Map.of();
-    private Map<Integer, Hunk> deletedAtRight = Map.of();
-    private int current = -1;
 
     /**
      * Asked before the user closes the window, which stays open when it says no.
      */
     private BooleanSupplier mayClose = () -> true;
-
-    /**
-     * Whether the caret F7 and Shift+F7 go from is the right side's: the side last focused, the right one at first.
-     */
-    private boolean caretOnRight = true;
 
     /**
      * Two versions, both read-only.
@@ -182,7 +152,7 @@ public final class DiffFrame extends JFrame {
             @Override
             public void windowClosed(WindowEvent event) {
                 savedCheck.stop();
-                release();
+                body.release();
             }
         });
         setSize(1400, 900);
@@ -207,38 +177,27 @@ public final class DiffFrame extends JFrame {
      * Shows a file's two sides in place of those shown, if any.
      */
     private void show(Sides sides) {
-        if (center != null) {
-            release();
-            remove(center);
-            connectors.clear();
+        var onRight = (body == null) || body.usesRightCaret();
+        if (body != null) {
+            body.release();
+            remove(body);
         }
-        leftSide = sides.left();
-        rightSide = sides.right();
-        var sidesNamed = name(leftSide) + " ↔ " + name(rightSide);
+        var sidesNamed = DiffBody.name(sides.left()) + " ↔ " + DiffBody.name(sides.right());
         if (files == null) {
             setTitle("Diff — " + sidesNamed);
         } else {
             setTitle("Diff — " + sidesNamed + " " + position(fileIndex));
         }
-        left = pane(leftSide);
-        right = pane(rightSide);
-        left.editor().setDecorations(new SideDecorations(true));
-        right.editor().setDecorations(new SideDecorations(false));
-        followFocus(left, false);
-        followFocus(right, true);
-        new ScrollLink(left).follow(right, () -> diff.lineMap());
+        body = new DiffBody(sides.left(), sides.right(), mode, false);
+        body.useCaretOf(onRight);
+        body.onChange(() -> {
+            armed = 0;
+            updateSummary();
+        });
         armed = 0;
-        recompute();
-        center = panes();
-        add(center, BorderLayout.CENTER);
-        var editing = false;
-        for (var side : List.of(leftSide, rightSide)) {
-            if (side instanceof Editable editable) {
-                editable.document().addListener(edited);
-                editing = true;
-            }
-        }
-        if (editing) {
+        updateSummary();
+        add(body, BorderLayout.CENTER);
+        if (body.isEditable()) {
             savedCheck.start();
         } else {
             savedCheck.stop();
@@ -247,34 +206,12 @@ public final class DiffFrame extends JFrame {
         repaint();
     }
 
-    private void followFocus(DiffPane pane, boolean rightOne) {
-        pane.editor().addFocusListener(new FocusAdapter() {
-            @Override
-            public void focusGained(FocusEvent event) {
-                useCaretOf(rightOne);
-            }
-        });
-    }
-
     /**
      * Makes the right side's caret ({@code rightOne}) or the left side's the one F7 and Shift+F7 go from, as focusing
      * that side does; for tests too.
      */
     void useCaretOf(boolean rightOne) {
-        caretOnRight = rightOne;
-    }
-
-    /**
-     * Lets go of the sides shown: the documents edited stay open in their tabs.
-     */
-    private void release() {
-        for (var side : List.of(leftSide, rightSide)) {
-            if (side instanceof Editable editable) {
-                editable.document().removeListener(edited);
-            }
-        }
-        left.detach();
-        right.detach();
+        body.useCaretOf(rightOne);
     }
 
     /**
@@ -282,7 +219,7 @@ public final class DiffFrame extends JFrame {
      * differences says so, and that F7 goes on to the next file if there is one.
      */
     private void enter(boolean fromStart) {
-        var count = diff.hunks().size();
+        var count = body.diff().hunks().size();
         if (count > 0) {
             goTo(fromStart ? 0 : count - 1);
             return;
@@ -294,93 +231,39 @@ public final class DiffFrame extends JFrame {
         }
     }
 
-    private static DiffPane pane(Side side) {
-        return switch (side) {
-            case Fixed(var version) -> {
-                yield new DiffPane(version.title(), version.path().toString(), Document.fromText(version.text()), version.path(), false);
-            }
-            case Editable(_, var path, var document, _, var tooltip) -> new DiffPane(title(side), tooltip, document, path, true);
-        };
-    }
-
-    /**
-     * A side's title over it: its name, and for an edited file that is not saved, a star.
-     */
-    private static String title(Side side) {
-        var unsaved = (side instanceof Editable editable) && editable.document().isModified();
-        return unsaved ? name(side) + " *" : name(side);
-    }
-
-    private static String name(Side side) {
-        return switch (side) {
-            case Fixed(var version) -> version.title();
-            case Editable(var label, var path, _, _, _) -> label + " — " + path.getFileName();
-        };
-    }
-
-    /**
-     * An edited side changed: the differences are worked out again at once, so they match the text when it is next
-     * painted, staying on the difference they were on.
-     */
-    private void textEdited() {
-        var was = current;
-        armed = 0;
-        recompute();
-        current = Math.min(was, diff.hunks().size() - 1);
-        updateSummary();
-        // A document tells its listeners before it records the edit, so whether it is saved is known only afterwards.
-        SwingUtilities.invokeLater(this::updateTitles);
-    }
-
-    private void updateTitles() {
-        setIfChanged(left.title(), title(leftSide));
-        setIfChanged(right.title(), title(rightSide));
-    }
-
-    private static void setIfChanged(JLabel label, String text) {
-        if (!text.equals(label.getText())) {
-            label.setText(text);
-        }
-    }
-
     /**
      * Saves the files edited in the window that have changes, as Save does in the editor.
      */
     void save() {
-        for (var side : List.of(leftSide, rightSide)) {
-            if ((side instanceof Editable editable) && editable.document().isModified()) {
-                editable.save().run();
-            }
-        }
-        updateTitles();
+        body.save();
     }
 
     /**
      * The editor of the left or right side, for tests.
      */
     CodeEditor editor(boolean leftOne) {
-        return leftOne ? left.editor() : right.editor();
+        return body.editor(leftOne);
     }
 
     /**
      * The title above the left or right side, for tests.
      */
     String paneTitle(boolean leftOne) {
-        return leftOne ? left.title().getText() : right.title().getText();
+        return body.title(leftOne);
     }
 
     /**
      * How many differences there are now, for tests.
      */
     int differences() {
-        return diff.hunks().size();
+        return body.diff().hunks().size();
     }
 
     /**
      * The difference stepped to (from 0), or -1 before the first, for tests.
      */
     int currentDifference() {
-        return current;
+        return body.current();
     }
 
     /**
@@ -408,53 +291,6 @@ public final class DiffFrame extends JFrame {
         }
     }
 
-    private void recompute() {
-        // Copies: an edited side's lines change under the diff, which must keep the text it was worked out from.
-        var leftLines = List.copyOf(left.editor().document().lines());
-        var rightLines = List.copyOf(right.editor().document().lines());
-        diff = TwoWayDiff.compare(leftLines, rightLines, mode);
-        var inserted = new HashMap<Integer, Hunk>();
-        var deleted = new HashMap<Integer, Hunk>();
-        for (var hunk : diff.hunks()) {
-            if (hunk.fromLength() == 0) {
-                inserted.put(hunk.fromStart(), hunk);
-            }
-            if (hunk.toLength() == 0) {
-                deleted.put(hunk.toStart(), hunk);
-            }
-        }
-        insertedAtLeft = inserted;
-        deletedAtRight = deleted;
-        current = -1;
-        updateSummary();
-        repaintAll();
-    }
-
-    private JPanel panes() {
-        var connector = new DiffConnector(left, right, this::bands);
-        connectors.add(connector);
-        var panel = new JPanel(new GridBagLayout());
-        var constraints = new GridBagConstraints();
-        constraints.fill = GridBagConstraints.BOTH;
-        constraints.gridy = 0;
-        constraints.weightx = 1;
-        constraints.gridx = 0;
-        panel.add(left.title(), constraints);
-        constraints.gridx = 2;
-        panel.add(right.title(), constraints);
-        constraints.gridy = 1;
-        constraints.weighty = 1;
-        constraints.gridx = 0;
-        panel.add(left.scrollPane(), constraints);
-        constraints.gridx = 1;
-        constraints.weightx = 0;
-        panel.add(connector, constraints);
-        constraints.gridx = 2;
-        constraints.weightx = 1;
-        panel.add(right.scrollPane(), constraints);
-        return panel;
-    }
-
     private JToolBar toolBar() {
         var bar = new JToolBar();
         bar.setFloatable(false);
@@ -471,7 +307,7 @@ public final class DiffFrame extends JFrame {
         whitespace.setMaximumSize(whitespace.getPreferredSize());
         whitespace.addActionListener(_ -> {
             mode = (WhitespaceMode) whitespace.getSelectedItem();
-            recompute();
+            body.useMode(mode);
             enter(true);
         });
         bar.add(whitespace);
@@ -496,7 +332,7 @@ public final class DiffFrame extends JFrame {
      * file, nothing.
      */
     private void next() {
-        var index = ChangeSteps.next(changes(), caretLine());
+        var index = body.nextAfterCaret();
         if (index >= 0) {
             goTo(index);
         } else if (armed == 1) {
@@ -512,7 +348,7 @@ public final class DiffFrame extends JFrame {
      * with no previous file, nothing.
      */
     private void previous() {
-        var index = ChangeSteps.previous(changes(), caretLine());
+        var index = body.previousBeforeCaret();
         if (index >= 0) {
             goTo(index);
         } else if (armed == -1) {
@@ -520,25 +356,6 @@ public final class DiffFrame extends JFrame {
         } else if (hasFile(fileIndex - 1)) {
             arm(-1);
         }
-    }
-
-    /**
-     * The differences' lines in the side whose caret F7 and Shift+F7 go from.
-     */
-    private List<ChangeSteps.Range> changes() {
-        var ranges = new ArrayList<ChangeSteps.Range>(diff.hunks().size());
-        for (var hunk : diff.hunks()) {
-            if (caretOnRight) {
-                ranges.add(new ChangeSteps.Range(hunk.toStart(), hunk.toEnd()));
-            } else {
-                ranges.add(new ChangeSteps.Range(hunk.fromStart(), hunk.fromEnd()));
-            }
-        }
-        return ranges;
-    }
-
-    private int caretLine() {
-        return (caretOnRight ? right : left).editor().caret().line();
     }
 
     private boolean hasFile(int index) {
@@ -550,7 +367,7 @@ public final class DiffFrame extends JFrame {
      */
     private void arm(int way) {
         armed = way;
-        var count = diff.hunks().size();
+        var count = body.diff().hunks().size();
         var target = fileIndex + way;
         var action = (way > 0) ? IdeAction.NEXT_CHANGE : IdeAction.PREVIOUS_CHANGE;
         var keys = Keymap.current().keys(action);
@@ -593,18 +410,12 @@ public final class DiffFrame extends JFrame {
      * Shows a difference and puts both sides' carets at its start, so the next step goes on from there.
      */
     private void goTo(int index) {
-        armed = 0;
-        current = index;
-        var hunk = diff.hunks().get(index);
-        // The right side first: the left one, revealed last, sets where both are scrolled.
-        right.editor().moveCaretTo(new Pos(hunk.toStart(), 0));
-        left.reveal(hunk.fromStart());
-        updateSummary();
-        repaintAll();
+        body.goTo(index);
     }
 
     private void updateSummary() {
-        var count = diff.hunks().size();
+        var count = body.diff().hunks().size();
+        var current = body.current();
         String text;
         if (count == 0) {
             text = (mode == WhitespaceMode.EXACT) ? "No differences" : "No differences (" + mode + ")";
@@ -614,71 +425,6 @@ public final class DiffFrame extends JFrame {
             text = "Difference " + (current + 1) + " of " + count;
         }
         summary.setText((files == null) ? text : "File " + (fileIndex + 1) + " of " + files.names().size() + ": " + text);
-    }
-
-    private List<DiffConnector.Band> bands() {
-        var bands = new ArrayList<DiffConnector.Band>(diff.hunks().size());
-        for (var i = 0; i < diff.hunks().size(); i++) {
-            var hunk = diff.hunks().get(i);
-            var style = DiffStyle.of(hunk.fromLength(), hunk.toLength());
-            bands.add(new DiffConnector.Band(
-                hunk.fromStart(),
-                hunk.fromEnd(),
-                hunk.toStart(),
-                hunk.toEnd(),
-                style.background(),
-                style.strong(),
-                i == current,
-                List.of()
-            ));
-        }
-        return bands;
-    }
-
-    private void repaintAll() {
-        left.editor().repaint();
-        right.editor().repaint();
-        for (var connector : connectors) {
-            connector.repaint();
-        }
-    }
-
-    /**
-     * Colours one side's lines by the hunk they belong to.
-     */
-    private final class SideDecorations implements CodeEditor.Decorations {
-
-        private final boolean isLeft;
-
-        SideDecorations(boolean isLeft) {
-            this.isLeft = isLeft;
-        }
-
-        @Override
-        public Color background(int line) {
-            var index = isLeft ? diff.hunkOfLeftLine(line) : diff.hunkOfRightLine(line);
-            if (index < 0) {
-                return null;
-            }
-            var hunk = diff.hunks().get(index);
-            return DiffStyle.of(hunk.fromLength(), hunk.toLength()).background();
-        }
-
-        @Override
-        public int[] spans(int line) {
-            return isLeft ? diff.leftSpans(line) : diff.rightSpans(line);
-        }
-
-        @Override
-        public Color spanColor(int line) {
-            return DiffStyle.MODIFIED.strong();
-        }
-
-        @Override
-        public Color markerAbove(int line) {
-            var hunk = isLeft ? insertedAtLeft.get(line) : deletedAtRight.get(line);
-            return (hunk == null) ? null : DiffStyle.of(hunk.fromLength(), hunk.toLength()).strong();
-        }
     }
 
     static JButton button(String text, String tooltip, Runnable action) {

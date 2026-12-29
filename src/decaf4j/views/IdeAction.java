@@ -17,6 +17,10 @@ enum IdeAction {
     CLOSE_TAB(Scope.MAIN, "file.closeTab", "File", "Close Tab", "ctrl F4"),
     SETTINGS(Scope.MAIN, "file.settings", "File", "Settings…", "ctrl alt S"),
     PROJECT_SETTINGS(Scope.MAIN, "file.projectSettings", "File", "Project Settings…", "ctrl alt shift S"),
+    LOCAL_HISTORY(Scope.MAIN, "file.localHistory", "File", "Show Local History"),
+    LOCAL_HISTORY_SELECTION(Scope.MAIN, "file.localHistorySelection", "File", "Show Local History for Selection"),
+    RECENT_CHANGES(Scope.MAIN, "file.recentChanges", "File", "Recent Changes", "alt shift C"),
+    PUT_LABEL(Scope.MAIN, "file.putLabel", "File", "Put Label…"),
     CLOSE_WINDOW(Scope.MAIN, "file.closeWindow", "File", "Close Window"),
     EXIT(Scope.MAIN, "file.exit", "File", "Exit"),
 

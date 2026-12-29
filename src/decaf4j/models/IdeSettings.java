@@ -68,7 +68,8 @@ import jdk.incubator.json.JsonValue;
  * {@code preview} says an HTML or Markdown file opens showing its page rather than its source: the user's last choice
  * between the two in any such file's tab, which the next file shown takes. {@code foldImports} is false in
  * {@code editor} when a Java file opens with its imports shown rather than folded, and {@code documentationOnHover} and
- * {@code parametersAsTyped} there when those are not to show by themselves ({@link CodeInsight}).
+ * {@code parametersAsTyped} there when those are not to show by themselves ({@link CodeInsight}). {@code localHistory}
+ * holds {@code "days"}, how long local history is kept when not the default.
  */
 public value record IdeSettings(String colorScheme,
                                 Map<String, List<String>> keymap,
@@ -83,13 +84,21 @@ public value record IdeSettings(String colorScheme,
                                 boolean preview,
                                 boolean foldImports,
                                 Set<Work> workOff,
-                                CodeInsight insight) {
+                                CodeInsight insight,
+                                int historyDays) {
 
     public static final int VERSION = 1;
 
     public static final FontChoice DEFAULT_INTERFACE_FONT = new FontChoice("Roboto", 14);
 
     public static final FontChoice DEFAULT_EDITOR_FONT = new FontChoice("Roboto Mono", 14);
+
+    /**
+     * How long local history is kept unless the settings say otherwise.
+     */
+    public static final int DEFAULT_HISTORY_DAYS = 7;
+
+    public static final int MAX_HISTORY_DAYS = 365;
 
     public static final IdeSettings DEFAULT = new IdeSettings(
         "Dark",
@@ -105,7 +114,8 @@ public value record IdeSettings(String colorScheme,
         false,
         true,
         Set.of(),
-        CodeInsight.DEFAULT
+        CodeInsight.DEFAULT,
+        DEFAULT_HISTORY_DAYS
     );
 
     /**
@@ -203,6 +213,7 @@ public value record IdeSettings(String colorScheme,
         javaStyle = (javaStyle == null) ? JavaCodeStyle.DEFAULT : javaStyle;
         importStyle = (importStyle == null) ? ImportStyle.DEFAULT : importStyle;
         insight = (insight == null) ? CodeInsight.DEFAULT : insight;
+        historyDays = Math.clamp(historyDays, 1, MAX_HISTORY_DAYS);
         reopenProjects = (reopenProjects == null) ? ReopenProjects.ALL : reopenProjects;
         var sorted = new TreeMap<String, List<String>>();
         for (var entry : keymap.entrySet()) {
@@ -234,7 +245,7 @@ public value record IdeSettings(String colorScheme,
     }
 
     public void save() throws IOException {
-        JsonData.write(location(), toJson(), Set.of("codeStyle", "terminal", "system", "background"));
+        JsonData.write(location(), toJson(), Set.of("codeStyle", "terminal", "system", "background", "localHistory"));
     }
 
     public IdeSettings withColorScheme(String name) {
@@ -252,7 +263,8 @@ public value record IdeSettings(String colorScheme,
             preview,
             foldImports,
             workOff,
-            insight
+            insight,
+            historyDays
         );
     }
 
@@ -271,7 +283,8 @@ public value record IdeSettings(String colorScheme,
             preview,
             foldImports,
             workOff,
-            insight
+            insight,
+            historyDays
         );
     }
 
@@ -290,7 +303,8 @@ public value record IdeSettings(String colorScheme,
             preview,
             foldImports,
             workOff,
-            insight
+            insight,
+            historyDays
         );
     }
 
@@ -309,7 +323,8 @@ public value record IdeSettings(String colorScheme,
             preview,
             foldImports,
             workOff,
-            insight
+            insight,
+            historyDays
         );
     }
 
@@ -328,7 +343,8 @@ public value record IdeSettings(String colorScheme,
             preview,
             foldImports,
             workOff,
-            insight
+            insight,
+            historyDays
         );
     }
 
@@ -347,7 +363,8 @@ public value record IdeSettings(String colorScheme,
             preview,
             foldImports,
             workOff,
-            insight
+            insight,
+            historyDays
         );
     }
 
@@ -366,7 +383,8 @@ public value record IdeSettings(String colorScheme,
             preview,
             foldImports,
             workOff,
-            insight
+            insight,
+            historyDays
         );
     }
 
@@ -385,7 +403,8 @@ public value record IdeSettings(String colorScheme,
             preview,
             foldImports,
             workOff,
-            insight
+            insight,
+            historyDays
         );
     }
 
@@ -404,7 +423,8 @@ public value record IdeSettings(String colorScheme,
             preview,
             foldImports,
             workOff,
-            insight
+            insight,
+            historyDays
         );
     }
 
@@ -423,7 +443,8 @@ public value record IdeSettings(String colorScheme,
             preview,
             foldImports,
             workOff,
-            insight
+            insight,
+            historyDays
         );
     }
 
@@ -442,7 +463,8 @@ public value record IdeSettings(String colorScheme,
             showPreview,
             foldImports,
             workOff,
-            insight
+            insight,
+            historyDays
         );
     }
 
@@ -461,7 +483,8 @@ public value record IdeSettings(String colorScheme,
             preview,
             fold,
             workOff,
-            insight
+            insight,
+            historyDays
         );
     }
 
@@ -480,7 +503,28 @@ public value record IdeSettings(String colorScheme,
             preview,
             foldImports,
             workOff,
-            newInsight
+            newInsight,
+            historyDays
+        );
+    }
+
+    public IdeSettings withHistoryDays(int days) {
+        return new IdeSettings(
+            colorScheme,
+            keymap,
+            interfaceFont,
+            editorFont,
+            javaStyle,
+            importStyle,
+            reopenTerminals,
+            agentsInEditor,
+            confirmExit,
+            reopenProjects,
+            preview,
+            foldImports,
+            workOff,
+            insight,
+            days
         );
     }
 
@@ -517,7 +561,8 @@ public value record IdeSettings(String colorScheme,
             preview,
             foldImports,
             off,
-            insight
+            insight,
+            historyDays
         );
     }
 
@@ -573,6 +618,8 @@ public value record IdeSettings(String colorScheme,
             background.put(work.key(), JsonBoolean.of(false));
         }
         json.put("background", background.isEmpty() ? null : JsonData.object(background));
+        var history = Map.of("days", (JsonValue) JsonNumber.of(historyDays));
+        json.put("localHistory", (historyDays == DEFAULT_HISTORY_DAYS) ? null : JsonData.object(history));
         return JsonData.object(json);
     }
 
@@ -614,7 +661,8 @@ public value record IdeSettings(String colorScheme,
             new CodeInsight(
                 JsonData.bool(editor, "documentationOnHover", true),
                 JsonData.bool(editor, "parametersAsTyped", true)
-            )
+            ),
+            JsonData.integer(JsonData.member(json, "localHistory"), "days", DEFAULT_HISTORY_DAYS)
         );
     }
 

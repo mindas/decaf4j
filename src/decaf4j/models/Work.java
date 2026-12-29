@@ -50,6 +50,12 @@ public enum Work {
         "Build import",
         "Imports the Maven, Gradle or sbt build again when its files change. Off, it is imported only by Build › Reload."
     ),
+    LOCAL_HISTORY(
+        "localHistory",
+        "Local history",
+        "Keeps what the project's files were before they changed, in the editor or by any other program, to compare with and"
+            + " to put back. Off, nothing is kept."
+    ),
     SEARCH("search", "Find in Files", null),
     RUNS("runs", "Runs and debugging", null),
     PROFILING("profiling", "Profiler", null),

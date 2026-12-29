@@ -18,6 +18,7 @@ import decaf4j.controllers.DatabaseController;
 import decaf4j.controllers.DiskController;
 import decaf4j.controllers.GitController;
 import decaf4j.controllers.JavaController;
+import decaf4j.controllers.LocalHistoryController;
 import decaf4j.controllers.NavigationController;
 import decaf4j.controllers.ProjectController;
 import decaf4j.controllers.ProjectWatcher;
@@ -94,6 +95,7 @@ import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.EnumMap;
@@ -260,6 +262,8 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
     private final GitPanel gitPanel = new GitPanel(gitActions);
     private final RunController runs = new RunController(new RunView());
     private final TestTool tests = new TestTool(this);
+    private final LocalHistoryController history = new LocalHistoryController(this::showMessage);
+    private final LocalHistoryTool historyTool = new LocalHistoryTool(this, history);
     private final RunPanel runPanel = new RunPanel(new ConsoleActions(), new Debugging(), tests);
     private final SearchController searches = new SearchController();
     private final ProfilerTool profiler = new ProfilerTool(this, new ProfilerHost());
@@ -742,6 +746,7 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         git.open(root);
         build.open(root, importAgreed, project.settings());
         terminalPanel.cpuOwner().rename(String.valueOf(root.getFileName()));
+        history.open(root, ideSettings.historyDays(), project.settings().runs(Work.LOCAL_HISTORY, ideSettings));
         applyBackground();
         configureJava();
         tests.clear();
@@ -1094,8 +1099,81 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         var menu = new JPopupMenu();
         if (project.root() != null) {
             tests.addItems(menu, project.root(), path);
+            if (menu.getComponentCount() > 0) {
+                menu.addSeparator();
+            }
+            var item = new JMenuItem("Show Local History", Icons.HISTORY);
+            item.addActionListener(_ -> historyTool.show(path));
+            menu.add(item);
         }
         return menu;
+    }
+
+    /**
+     * File › Local History: that of the file in the editor, or of the project when there is none.
+     */
+    LocalHistoryWindow showLocalHistory() {
+        var tab = activeTab();
+        return historyTool.show((tab == null) ? projectRoot() : tab.path());
+    }
+
+    LocalHistoryWindow showSelectionHistory() {
+        var tab = activeTab();
+        if (tab == null) {
+            showMessage("Open a file to see the history of lines in it");
+            return null;
+        }
+        return historyTool.showSelection(tab);
+    }
+
+    /**
+     * The project's folder, absolute, or null.
+     */
+    Path projectRoot() {
+        return (project.root() == null) ? null : project.root().toAbsolutePath().normalize();
+    }
+
+    String shorten(Path file) {
+        return project.shorten(file).toString();
+    }
+
+    boolean isOpen(Path file) {
+        return editorTabs().stream().anyMatch(tab -> tab.path().equals(file));
+    }
+
+    /**
+     * Asks the user to choose; returns the choice's place among the options, or -1.
+     */
+    int ask(String title, String message, List<String> options) {
+        return questions.ask(title, message, options);
+    }
+
+    /**
+     * Keeps a file's unsaved edits, if it is open with any, in the local history, before they are given up.
+     */
+    void giveUpEdits(Path file) {
+        for (var tab : editorTabs()) {
+            if (tab.path().equals(file) && tab.document().isModified()) {
+                history.discarded(file, tab.document().text());
+            }
+        }
+    }
+
+    /**
+     * Shows in their tabs what files hold now, edits not saved given up.
+     */
+    void reloadOpen(Collection<Path> files) {
+        for (var tab : editorTabs()) {
+            if (files.contains(tab.path()) && Files.isRegularFile(tab.path())) {
+                readAgain(tab);
+            }
+        }
+        checkDisk();
+        git.refresh();
+    }
+
+    LocalHistoryTool localHistory() {
+        return historyTool;
     }
 
     /**
@@ -2432,6 +2510,7 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         menu.addSeparator();
         menu.add(refactorMenu(tab));
         menu.add(gitMenu(tab));
+        menu.add(historyMenu(tab));
         contextMenu = menu;
         menu.show(editor, point.x, point.y);
     }
@@ -2684,6 +2763,7 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         menu.add(item("Close All Tabs", null, () -> closeTabs(_ -> true)));
         menu.addSeparator();
         menu.add(gitMenu(tab));
+        menu.add(historyMenu(tab));
         tabMenu = menu;
         menu.show(tabs, event.getX(), event.getY());
     }
@@ -2720,6 +2800,17 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         menu.add(popupItem(IdeAction.EXTRACT_METHOD, refactorActions::extractMethod));
         menu.addSeparator();
         menu.add(popupItem(IdeAction.INLINE, refactorActions::inline));
+        return menu;
+    }
+
+    /**
+     * The Local History menu for a tab's file.
+     */
+    private JMenu historyMenu(EditorTab tab) {
+        var menu = new JMenu("Local History");
+        menu.setIcon(Icons.HISTORY);
+        menu.add(popupItem(IdeAction.LOCAL_HISTORY, () -> historyTool.show(tab.path())));
+        menu.add(popupItem(IdeAction.LOCAL_HISTORY_SELECTION, () -> historyTool.showSelection(tab)));
         return menu;
     }
 
@@ -2974,6 +3065,7 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         }
         try {
             tab.save();
+            history.saved(tab.path());
             project.reindex(tab);
             refreshTitle(tab);
             build.fileSaved(tab.path());
@@ -3012,6 +3104,8 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
             if ((choice == JOptionPane.YES_OPTION) && !saveTab(tab)) {
                 return;
             }
+            // Answered No: the edits can still be found in the local history.
+            giveUpEdits(tab.path());
         }
         tabs.removeTabAt(index);
         databaseTool.detach(tab);
@@ -3056,6 +3150,7 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         analysisTimer.stop();
         completionMessageTimer.stop();
         java.close();
+        history.close();
         disks.close();
         watcher.close();
         project.close();
@@ -3118,7 +3213,11 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
             }
             return true;
         }
-        return closing && (choice == 1);
+        if (!closing || (choice != 1)) {
+            return false;
+        }
+        unsaved.forEach(tab -> giveUpEdits(tab.path()));
+        return true;
     }
 
     private void tabSelected() {
@@ -3393,6 +3492,7 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
             runs.activities(),
             searches.activities(),
             java.activities(),
+            history.activities(),
             databaseTool.controller().activities()
         );
         Runnable changed = () -> SwingUtilities.invokeLater(() -> {
@@ -3436,6 +3536,16 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         file.add(recentMenu);
         file.add(item(IdeAction.SAVE, this::save));
         file.add(item(IdeAction.CLOSE_TAB, () -> closeTab(tabs.getSelectedIndex())));
+        file.addSeparator();
+        var localHistory = new JMenu("Local History");
+        localHistory.setIcon(Icons.HISTORY);
+        localHistory.add(item(IdeAction.LOCAL_HISTORY, this::showLocalHistory));
+        localHistory.add(item(IdeAction.LOCAL_HISTORY_SELECTION, this::showSelectionHistory));
+        localHistory.addSeparator();
+        localHistory.add(item(IdeAction.RECENT_CHANGES, () -> historyTool.show((project.root() == null) ? Path.of("") : project.root())));
+        Runnable labelled = () -> showMessage("The project's local history has the label");
+        localHistory.add(item(IdeAction.PUT_LABEL, () -> historyTool.putLabel(labelled)));
+        file.add(localHistory);
         file.addSeparator();
         file.add(item(IdeAction.SETTINGS, this::openSettings));
         file.add(item(IdeAction.PROJECT_SETTINGS, this::openProjectSettings));
@@ -4339,6 +4449,7 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
     void applyBackground() {
         var settings = project.settings();
         java.useSignatures(settings.runs(Work.JAVA_SIGNATURES, ideSettings));
+        history.configure(ideSettings.historyDays(), settings.runs(Work.LOCAL_HISTORY, ideSettings));
         git.watchRepository(settings.runs(Work.GIT_STATUS, ideSettings));
         worktreesPanel.countAutomatically(settings.runs(Work.WORKTREE_COUNTS, ideSettings));
         build.importAutomatically(settings.runs(Work.BUILD_IMPORT, ideSettings));
@@ -5159,6 +5270,9 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
      * check. When the system dropped events, everything is looked at again.
      */
     private void projectChanged(ProjectWatcher.Report report) {
+        if (report instanceof ProjectWatcher.Changes(var paths, _, var lost)) {
+            history.changedOnDisk(paths, lost);
+        }
         switch (report) {
             case ProjectWatcher.Failed(var problem) -> {
                 showMessage("Not watching the project for changes (" + problem + "): open files are still checked every 2 seconds");
@@ -5244,6 +5358,11 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
      * Replaces a tab's text with its file's as it is on disk now, unsaved changes and all; undo takes it back.
      */
     private void reloadFromDisk(EditorTab tab) {
+        giveUpEdits(tab.path());
+        readAgain(tab);
+    }
+
+    private void readAgain(EditorTab tab) {
         try {
             var contents = DiskState.read(tab.path());
             reload(tab, contents.state(), contents.text());
@@ -5497,6 +5616,8 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
             gitActions.statusChanged(status);
             var head = (status == null) ? null : status.head();
             if ((lastHead != null) && (head != null) && !head.equals(lastHead)) {
+                var commit = head.substring(0, Math.min(8, head.length()));
+                history.label((status.branch() == null) ? "git: at " + commit : "git: " + status.branch() + " at " + commit);
                 // A checkout, pull or reset may have changed any file: index the project again.
                 project.reindexAll();
                 // A commit changes who last changed the lines it took in.
@@ -5573,6 +5694,9 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
             if (run.tests() != null) {
                 tests.finished(run);
                 AgentTools.output(run, "Tests: " + run.tests().summary() + "\n");
+                if (run.tests().isDone()) {
+                    history.label("Tests of " + run.configuration().name() + ": " + run.tests().summary());
+                }
             }
             AgentTools.finished(run);
             if (run == executionRun) {

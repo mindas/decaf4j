@@ -66,6 +66,19 @@ name. **Parameter Info** (Ctrl+P) shows what a call takes, as typing its argumen
 what shows by itself. Library classes have documentation when their sources were imported with them, and the JDK's when
 the JDK has its `src.zip`.
 
+### Local history
+
+decaf4j keeps what each file of a project was before it changed, whether you saved it, another program or an agent wrote
+it, or it was deleted, apart from git. File › Local History shows the versions of a file, of selected lines, or of the
+whole project, puts back a file, a folder or a single difference, and undoes one change while keeping later ones.
+
+- It goes back 7 days unless Settings › Code Editing says otherwise, and is kept in `~/.cache/decaf4j/local-history`,
+  readable only by you. Clearing that folder clears the history.
+- It includes whatever is in the project folder, files git ignores too, such as a `.env` with passwords.
+- Build output (`target`, `build`, `out` and the like) is left out. Of binary files and files over 2 MB, only the times
+  they changed are kept.
+- Settings › Background Work, or Project Settings for one project, turns it off.
+
 ### Profiling a running program
 
 The **Profile** menu works on any JVM you run (Java 11 or newer), whether or not decaf4j started it, with no flags or agent:

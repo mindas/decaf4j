@@ -231,7 +231,7 @@ final class Icons {
             case FETCH -> FETCH;
             case BRANCHES, NEW_BRANCH -> BRANCH;
             case SHOW_PULL_REQUESTS, CREATE_PULL_REQUEST -> PULL_REQUEST;
-            case FILE_HISTORY, SHOW_LOG, DB_HISTORY -> HISTORY;
+            case FILE_HISTORY, SHOW_LOG, DB_HISTORY, LOCAL_HISTORY, RECENT_CHANGES -> HISTORY;
             case IMPORT_BUILD -> FILE_BUILD;
             case RELOAD_BUILD -> REFRESH;
             case RUN, RUN_CURRENT_FILE, DB_EXECUTE -> RUN;
