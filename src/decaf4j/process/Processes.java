@@ -61,6 +61,8 @@ public final class Processes {
                 if (input != null) {
                     stdin.write(input.getBytes(StandardCharsets.UTF_8));
                 }
+            } catch (IOException _) {
+                // It ended, or closed its input, before it read everything: its exit code and errors say why.
             }
             var finished = process.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS);
             if (!finished) {
