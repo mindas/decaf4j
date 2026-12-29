@@ -2,6 +2,8 @@ package decaf4j.views;
 
 import com.google.common.io.MoreFiles;
 import decaf4j.controllers.ProfilerController;
+import decaf4j.flight.FlightRecording;
+import decaf4j.flight.RemoteRecording;
 import decaf4j.profile.JavaProcess;
 import decaf4j.profile.StackLine;
 import decaf4j.profile.ThreadDump;
@@ -18,8 +20,8 @@ import javax.swing.JOptionPane;
 import javax.swing.SwingUtilities;
 
 /**
- * The Profile menu's commands: watching the threads of a program that runs, taking a snapshot of its memory, and opening
- * snapshots and thread dumps kept in files.
+ * The Profile menu's commands: watching the threads of a program that runs, taking a snapshot of its memory, recording one
+ * on a server, and opening snapshots, recordings and thread dumps kept in files.
  */
 final class ProfilerTool {
 
@@ -53,6 +55,16 @@ final class ProfilerTool {
             "Take Snapshot…",
             process -> takeSnapshot(process, owner)
         );
+    }
+
+    RecordDialog chooseForRecording() {
+        var dialog = new RecordDialog(owner, profiler, this::showRecording);
+        dialog.setVisible(true);
+        return dialog;
+    }
+
+    private void showRecording(RemoteRecording recording) {
+        FlightFrame.recording(recording, profiler, host).setVisible(true);
     }
 
     private ProcessDialog choose(String title, String about, String action, Consumer<JavaProcess> chosen) {
@@ -104,7 +116,7 @@ final class ProfilerTool {
 
     void chooseFile() {
         var chooser = new JFileChooser(startFolder());
-        chooser.setDialogTitle("Open a Memory Snapshot (.hprof) or a File with Thread Dumps");
+        chooser.setDialogTitle("Open a Memory Snapshot (.hprof), a Recording (.jfr) or a File with Thread Dumps");
         if (chooser.showOpenDialog(owner) == JFileChooser.APPROVE_OPTION) {
             var file = chooser.getSelectedFile().toPath();
             folder = file.toAbsolutePath().getParent();
@@ -113,11 +125,15 @@ final class ProfilerTool {
     }
 
     /**
-     * Opens a heap dump, or the thread dumps in a text file.
+     * Opens a heap dump, a Flight Recorder file, or the thread dumps in a text file.
      */
     void open(Path file) {
         if (isHeapDump(file)) {
             openHeap(file);
+            return;
+        }
+        if (FlightRecording.isRecording(file)) {
+            FlightFrame.of(file, profiler, host).setVisible(true);
             return;
         }
         profiler.readThreads(file, new ProfilerController.Answer<>() {

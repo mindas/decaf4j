@@ -31,6 +31,7 @@ import decaf4j.debug.Frame;
 import decaf4j.debug.Pause;
 import decaf4j.format.ImportOptimizer;
 import decaf4j.format.JavaFormatter;
+import decaf4j.flight.FlightRecording;
 import decaf4j.git.BlameLine;
 import decaf4j.git.Branch;
 import decaf4j.git.ChangedFile;
@@ -1327,8 +1328,8 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
      */
     private EditorTab openFile(Path file, boolean select) {
         var path = file.toAbsolutePath().normalize();
-        if (ProfilerTool.isHeapDump(path)) {
-            profiler.openHeap(path);
+        if (ProfilerTool.isHeapDump(path) || FlightRecording.isRecording(path)) {
+            profiler.open(path);
             return null;
         }
         for (var i = 0; i < tabs.getTabCount(); i++) {
@@ -3772,6 +3773,7 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         var menu = new JMenu("Profile");
         menu.add(item(IdeAction.PROFILE_THREADS, profiler::chooseForThreads));
         menu.add(item(IdeAction.PROFILE_MEMORY, profiler::chooseForMemory));
+        menu.add(item(IdeAction.PROFILE_RECORD, profiler::chooseForRecording));
         menu.addSeparator();
         menu.add(item(IdeAction.PROFILE_OPEN, profiler::chooseFile));
         return menu;
@@ -3796,6 +3798,14 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
             }
             show(new Location(file, new Pos(Math.max(0, line.line() - 1), 0)));
             toFront();
+        }
+
+        @Override
+        public boolean isOwn(String className) {
+            var outermost = className.replaceFirst("[$/].*", "");
+            var file = Path.of(outermost.replace('.', '/') + ".java");
+            return project.index().lookup(outermost.substring(outermost.lastIndexOf('.') + 1)).stream()
+                .anyMatch(symbol -> symbol.file().endsWith(file));
         }
 
         @Override

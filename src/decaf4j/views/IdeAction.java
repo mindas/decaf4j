@@ -135,7 +135,8 @@ enum IdeAction {
     // IntelliJ IDEA's Activity Monitor (Help › Diagnostic Tools) has no key.
     PROFILE_THREADS(Scope.MAIN, "profile.threads", "Profile", "Threads of a Running Program…"),
     PROFILE_MEMORY(Scope.MAIN, "profile.memory", "Profile", "Memory Snapshot of a Running Program…"),
-    PROFILE_OPEN(Scope.MAIN, "profile.open", "Profile", "Open Snapshot or Thread Dump…"),
+    PROFILE_RECORD(Scope.MAIN, "profile.record", "Profile", "Record a Program on a Server…"),
+    PROFILE_OPEN(Scope.MAIN, "profile.open", "Profile", "Open Snapshot, Recording or Thread Dump…"),
 
     ACTIVITY_MONITOR(Scope.MAIN, "window.activityMonitor", "Window", "Activity Monitor"),
 

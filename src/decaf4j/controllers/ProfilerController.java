@@ -1,5 +1,10 @@
 package decaf4j.controllers;
 
+import decaf4j.flight.FlightRecording;
+import decaf4j.flight.RemoteJvm;
+import decaf4j.flight.RemoteRecording;
+import decaf4j.flight.Server;
+import decaf4j.flight.Servers;
 import decaf4j.models.Work;
 import decaf4j.process.CpuUse;
 import decaf4j.profile.HeapSnapshot;
@@ -11,14 +16,17 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 /**
  * The profiler's work in the background: finding the JVMs that run, watching one's threads, having one write its heap to
- * a file, and reading such files. Whoever asks is answered on the thread that did the work.
+ * a file, and reading such files; and recording a JVM on a server. Whoever asks is answered on the thread that did the work.
  */
 public final class ProfilerController {
 
@@ -28,6 +36,20 @@ public final class ProfilerController {
     private static final long INTERVAL_MILLIS = 1000;
 
     private static final CpuUse.Use USE = new CpuUse.Use(Work.PROFILING.key(), null);
+
+    /**
+     * How long decaf4j waits, as it ends, for servers to stop recording. One that takes longer stops by itself later.
+     */
+    private static final long LAST_STOP_MILLIS = 8000;
+
+    /**
+     * The recordings that go on, of all windows, to be stopped when decaf4j ends.
+     */
+    private static final Set<RemoteRecording> RUNNING = ConcurrentHashMap.newKeySet();
+
+    static {
+        Runtime.getRuntime().addShutdownHook(new Thread(ProfilerController::stopAll, "profiler-stop"));
+    }
 
     /**
      * Hears an answer, or why there is none.
@@ -154,6 +176,73 @@ public final class ProfilerController {
             }
             progress.at(step, fraction);
         }));
+    }
+
+    /**
+     * The JVMs that run on a server, which is remembered when it answers.
+     */
+    public void jvms(Server server, Answer<List<RemoteJvm>> answer) {
+        run("profiler-servers", answer, () -> {
+            var jvms = RemoteRecording.list(server);
+            Servers.load().with(server).save();
+            return jvms;
+        });
+    }
+
+    /**
+     * Has a JVM on a server record itself, for {@code limit} at the most.
+     */
+    public void record(Server server, RemoteJvm jvm, Duration limit, boolean allocations, Answer<RemoteRecording> answer) {
+        run("profiler-record", answer, () -> {
+            var recording = RemoteRecording.start(server, jvm, limit, allocations);
+            RUNNING.add(recording);
+            return recording;
+        });
+    }
+
+    /**
+     * Brings what was recorded so far into {@code file}, and reads it.
+     */
+    public void fetch(RemoteRecording recording, Path file, Answer<FlightRecording> answer) {
+        run("profiler-fetch", answer, () -> {
+            recording.fetch(file);
+            return FlightRecording.read(file);
+        });
+    }
+
+    /**
+     * Ends a recording and clears it away on its server; {@code answer} gets it back.
+     */
+    public void stop(RemoteRecording recording, Answer<RemoteRecording> answer) {
+        run("profiler-stop", answer, () -> {
+            recording.stop();
+            RUNNING.remove(recording);
+            return recording;
+        });
+    }
+
+    private static void stopAll() {
+        var stopping = RUNNING.stream()
+            .map(recording -> Thread.ofVirtual().start(() -> {
+                try {
+                    recording.stop();
+                } catch (IOException _) {
+                    // It ends by itself when its time is over.
+                }
+            }))
+            .toList();
+        var end = System.currentTimeMillis() + LAST_STOP_MILLIS;
+        try {
+            for (var each : stopping) {
+                each.join(Math.max(1, end - System.currentTimeMillis()));
+            }
+        } catch (InterruptedException _) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    public void readRecording(Path file, Answer<FlightRecording> answer) {
+        run("profiler-recording", answer, () -> FlightRecording.read(file));
     }
 
     private static <T> void run(String name, Answer<T> answer, Task<T> task) {

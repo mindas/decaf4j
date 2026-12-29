@@ -59,6 +59,13 @@ final class HeapFrame extends JFrame {
         void openLine(StackLine line);
 
         void openClass(String className);
+
+        /**
+         * Whether a class is of the project's own code.
+         */
+        default boolean isOwn(String className) {
+            return false;
+        }
     }
 
     /**

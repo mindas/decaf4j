@@ -88,10 +88,37 @@ The **Profile** menu works on any JVM you run (Java 11 or newer), whether or not
 - **Memory Snapshot of a Running Program** writes the heap to an `.hprof` file and opens it: likely leaks, classes, the
   objects that keep the most in memory, duplicate strings, and why an object is in memory. The program stands still while
   the file is written. The file holds whatever the program had in memory, passwords included, so take care where it goes.
-- **Open Snapshot or Thread Dump** opens an `.hprof` file, or a text file with `jstack` or `jcmd Thread.print` output in it.
+- **Open Snapshot, Recording or Thread Dump** opens an `.hprof` file, or a text file with `jstack` or `jcmd Thread.print` output in it.
 
 Reading a snapshot takes about 10 seconds and up to twice the file's size in memory for each gigabyte. That memory is not
 part of the Java heap, so `-Xmx` doesn't limit it. Virtual threads that are waiting are not listed among the threads.
+
+### Recording a program on a server
+
+**Profile › Record a Program on a Server** shows what slows a running program: where it uses CPU, which locks, servers and
+files it waits for, what it allocates, and its garbage collections. The program's own JVM (Java 11 or newer) does the
+recording with its Flight Recorder. Nothing is installed on the server and the program isn't restarted. It costs about 1 %.
+
+1. Enter the server as you would give it to `ssh`: a name from `~/.ssh/config`, or `user@host`. Leave it blank for this
+   computer (Linux). A jump host in your ssh configuration is used, or enter one.
+2. Choose the program and press **Record**. The first results show after 10 seconds; **Look Again** brings newer ones.
+3. Drag over the timeline to see only that part of the time. Double-click a finding or a bar to open its source line.
+4. **Stop**, or closing the window, ends the recording and removes its files from the server. If the connection is lost,
+   it ends by itself after the time you set (30 minutes unless you change it).
+
+What it needs, and what to know:
+
+- `ssh` must connect without asking for anything, so use a key and an agent. Try it in a terminal once first.
+- The server must be Linux, with Perl, Python or `jcmd`. A slim container without any of them needs **Use sudo there**.
+- Programs of other users need **Use sudo there**, with a `sudo` that asks for no password. Programs in Docker need that, or
+  a user who may run `docker`. This includes ECS on EC2 instances you can `ssh` to. ECS on Fargate isn't supported yet.
+- Up to 64 MB are kept in the program's `/tmp`; the oldest goes first. It needs about 330 MB free there.
+- Waits under 10 ms are not recorded. You see which line waits for a database, not the SQL it runs.
+- Environment variables, system properties and command lines are left out, as passwords are often in them. If something
+  else records the same JVM, its events come along, and may have them. The window says so.
+- On Java 15 and older, allocations are recorded only if you ask, as they cost more there.
+
+**Open Snapshot, Recording or Thread Dump** opens any `.jfr` file, such as one a colleague made with `jcmd`.
 
 ### As a Mac app (Dock, Spotlight, Finder)
 
