@@ -5,10 +5,12 @@ import com.google.common.io.MoreFiles;
 import decaf4j.analysis.Completions;
 import decaf4j.analysis.DataFlow;
 import decaf4j.analysis.Declaration;
+import decaf4j.analysis.Documentation;
 import decaf4j.analysis.FileAnalysis;
 import decaf4j.analysis.ImportNeeds;
 import decaf4j.analysis.Inspection;
 import decaf4j.analysis.JavaSetup;
+import decaf4j.analysis.ParameterInfo;
 import decaf4j.buildtools.BuildTool;
 import decaf4j.buildtools.Jdk;
 import decaf4j.controllers.BuildController;
@@ -1456,6 +1458,98 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         }
         if (!tab.editor().showCompletions(completions.start(), items, spot.line()) && explicit) {
             completionMessage("Nothing to complete here", true);
+        }
+    }
+
+    /**
+     * Has javac find what the call at the caret takes, and shows it over the call.
+     */
+    @Override
+    public void parameterInfo(CodeEditor editor, boolean explicit) {
+        var tab = tabOf(editor);
+        if ((tab == null) || !analysable(tab)) {
+            if (explicit) {
+                showMessage("Parameter Info works in the project's Java files");
+            }
+            return;
+        }
+        var version = tab.document().version();
+        var text = tab.document().text();
+        var caret = editor.caret();
+        var open = unsaved(tab);
+        java.<ParameterInfo>insight(
+            JavaController.Insight.PARAMETERS,
+            tab.path(),
+            text,
+            (analyzer, libraries) -> analyzer.parameterInfo(tab.path(), text, caret, open, libraries),
+            found -> SwingUtilities.invokeLater(() -> {
+                if ((tab != activeTab()) || (tab.document().version() != version)) {
+                    return;
+                }
+                if (found != null) {
+                    editor.showParameters(found);
+                } else if (explicit) {
+                    showMessage("The caret is in no call whose parameters are known");
+                }
+            })
+        );
+    }
+
+    /**
+     * Has javac find what the name at a position is, or what is called there, and shows its documentation.
+     */
+    @Override
+    public void documentation(CodeEditor editor, Pos pos, boolean hover) {
+        var tab = tabOf(editor);
+        if ((tab == null) || !JavaSetup.isJava(tab.path())) {
+            if (!hover) {
+                showMessage("Quick Documentation works in Java files");
+            }
+            return;
+        }
+        var version = tab.document().version();
+        var text = tab.document().text();
+        var open = unsaved(tab);
+        java.<Documentation>insight(
+            JavaController.Insight.DOCUMENTATION,
+            tab.path(),
+            text,
+            (analyzer, libraries) -> analyzer.documentation(tab.path(), text, pos, open, libraries),
+            found -> SwingUtilities.invokeLater(() -> {
+                if ((tab != activeTab()) || (tab.document().version() != version)) {
+                    return;
+                }
+                if (found != null) {
+                    editor.showDocumentation(pos, found, hover);
+                } else if (!hover) {
+                    showMessage("Nothing here has documentation");
+                }
+            })
+        );
+    }
+
+    @Override
+    public void documentation(CodeEditor editor, String key, Consumer<Documentation> done) {
+        var tab = tabOf(editor);
+        if (tab == null) {
+            return;
+        }
+        var text = tab.document().text();
+        var open = unsaved(tab);
+        java.<Documentation>insight(
+            JavaController.Insight.DOCUMENTATION,
+            tab.path(),
+            text,
+            (analyzer, libraries) -> analyzer.documentation(tab.path(), text, key, open, libraries),
+            found -> SwingUtilities.invokeLater(() -> done.accept(found))
+        );
+    }
+
+    @Override
+    public void openSource(CodeEditor editor, Documentation documentation) {
+        var tab = tabOf(editor);
+        if ((tab != null) && (documentation.declaration() != null)) {
+            navigation.goTo(documentation.declaration(), new Location(tab.path(), editor.caret()));
         }
     }
 

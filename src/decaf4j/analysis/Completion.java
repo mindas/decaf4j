@@ -6,7 +6,7 @@ package decaf4j.analysis;
  * {@code insert} replaces the name typed so far, and the caret goes {@code caret} characters into it (between a method's
  * parentheses when it takes arguments). A lower {@code rank} comes first among equally good matches: locals, then the
  * members of the class itself, then inherited ones, then types and keywords. {@code importName}, when not null, is a
- * class to import with it.
+ * class to import with it; {@code key}, when not null, names it for its documentation ({@link Documentation#key}).
  */
 public value record Completion(String name,
                                String label,
@@ -15,7 +15,15 @@ public value record Completion(String name,
                                String insert,
                                int caret,
                                int rank,
-                               String importName) {
+                               String importName,
+                               String key) {
+
+    /**
+     * A completion without documentation.
+     */
+    public Completion(String name, String label, String detail, Kind kind, String insert, int caret, int rank, String importName) {
+        this(name, label, detail, kind, insert, caret, rank, importName, null);
+    }
 
     /**
      * What kind of thing it is, shown as a letter beside it.
@@ -90,6 +98,6 @@ public value record Completion(String name,
      * The same completion, importing a class with it.
      */
     public Completion withImport(String qualifiedName) {
-        return new Completion(name, label, detail, kind, insert, caret, rank, qualifiedName);
+        return new Completion(name, label, detail, kind, insert, caret, rank, qualifiedName, key);
     }
 }

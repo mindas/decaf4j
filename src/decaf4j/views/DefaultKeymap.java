@@ -97,6 +97,7 @@ enum DefaultKeymap {
         change(IdeAction.UNDO, "meta Z"),
         change(IdeAction.MATCHING_BRACKET, "ctrl M"),
         change(IdeAction.COMPLETE, "ctrl SPACE"),
+        change(IdeAction.QUICK_DOCUMENTATION, "F1", "ctrl J"),
         change(IdeAction.SHOW_CONTEXT_MENU),
         change(IdeAction.TERMINAL_SELECT_ALL, "meta A"),
         change(IdeAction.WORKTREES_PANEL, "meta alt shift A"),

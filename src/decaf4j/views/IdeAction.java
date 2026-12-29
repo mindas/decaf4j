@@ -181,6 +181,8 @@ enum IdeAction {
     NEXT_PROBLEM(Scope.EDITOR, "editor.nextProblem", "Editor", "Next Problem", "F2"),
     PREVIOUS_PROBLEM(Scope.EDITOR, "editor.previousProblem", "Editor", "Previous Problem", "shift F2"),
     COMPLETE(Scope.EDITOR, "editor.complete", "Editor", "Complete Code", "ctrl SPACE"),
+    PARAMETER_INFO(Scope.EDITOR, "editor.parameterInfo", "Editor", "Parameter Info", "ctrl P"),
+    QUICK_DOCUMENTATION(Scope.EDITOR, "editor.quickDocumentation", "Editor", "Quick Documentation", "ctrl Q"),
     SHOW_CONTEXT_MENU(Scope.EDITOR, "editor.contextMenu", "Editor", "Show Context Menu", "CONTEXT_MENU"),
     SHOW_CONTEXT_ACTIONS(Scope.EDITOR, "editor.contextActions", "Editor", "Show Context Actions", "alt ENTER"),
 

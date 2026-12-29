@@ -86,7 +86,7 @@ final class JavaCompletion {
     /**
      * A parameter name a class file did not keep ({@code arg0}), left out of a method's label.
      */
-    private static final Pattern UNNAMED = Pattern.compile("arg\\d+");
+    static final Pattern UNNAMED = Pattern.compile("arg\\d+");
 
     /**
      * The text javac is given, with the placeholder in place of the name at the caret, and where that name starts.
@@ -496,11 +496,11 @@ final class JavaCompletion {
         var label = name + "(" + String.join(", ", parameters) + ")";
         var detail = JavaAnalyzer.simple(returnType);
         if (namesOnly) {
-            add(new Completion(name, label, detail, Kind.METHOD, name, name.length(), rank, null));
+            add(new Completion(name, label, detail, Kind.METHOD, name, name.length(), rank, null, DocLinks.key(method)));
             return;
         }
         var caret = parameters.isEmpty() ? name.length() + 2 : name.length() + 1;
-        add(new Completion(name, label, detail, Kind.METHOD, name + "()", caret, rank, null));
+        add(new Completion(name, label, detail, Kind.METHOD, name + "()", caret, rank, null, DocLinks.key(method)));
     }
 
     private void addVariable(VariableElement variable, DeclaredType owner, Kind kind, int rank) {
@@ -513,7 +513,7 @@ final class JavaCompletion {
             }
         }
         var name = variable.getSimpleName().toString();
-        add(new Completion(name, name, JavaAnalyzer.simple(type), kind, name, name.length(), rank, null));
+        add(new Completion(name, name, JavaAnalyzer.simple(type), kind, name, name.length(), rank, null, DocLinks.key(variable)));
     }
 
     private void addType(TypeElement type, int rank, boolean creating) {
@@ -528,13 +528,13 @@ final class JavaCompletion {
             default -> "";
         };
         if (!creating) {
-            add(new Completion(name, name, detail, Kind.TYPE, name, name.length(), rank, null));
+            add(new Completion(name, name, detail, Kind.TYPE, name, name.length(), rank, null, DocLinks.key(type)));
             return;
         }
         var takesArguments = ElementFilter.constructorsIn(type.getEnclosedElements()).stream()
             .anyMatch(constructor -> !constructor.getParameters().isEmpty());
         var caret = takesArguments ? name.length() + 1 : name.length() + 2;
-        add(new Completion(name, name, detail, Kind.TYPE, name + "()", caret, rank, null));
+        add(new Completion(name, name, detail, Kind.TYPE, name + "()", caret, rank, null, DocLinks.key(type)));
     }
 
     private void keyword(String keyword, int rank) {

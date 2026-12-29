@@ -12,6 +12,7 @@ import decaf4j.analysis.Inspection;
 import decaf4j.analysis.JavaAnalyzer;
 import decaf4j.analysis.JavaSetup;
 import decaf4j.analysis.Signatures;
+import decaf4j.analysis.SourceLookup;
 import decaf4j.models.FileSearch;
 import decaf4j.models.Library;
 import decaf4j.models.Pos;
@@ -21,9 +22,12 @@ import decaf4j.navigation.LibraryIndex;
 import decaf4j.navigation.SymbolIndex;
 import decaf4j.process.CpuUse;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -78,6 +82,22 @@ public final class JavaController {
      * null when javac could not work it out.
      */
     public value record Completed(Path file, int version, Pos caret, Completions completions) {
+    }
+
+    /**
+     * What can be asked about the code at the caret.
+     */
+    public enum Insight {
+        PARAMETERS,
+        DOCUMENTATION
+    }
+
+    /**
+     * Something about the code at the caret that the user waits for, worked out by an analyzer with the sources of the
+     * libraries at hand.
+     */
+    public interface InsightWork<T> {
+        T run(JavaAnalyzer java, SourceLookup libraries) throws IOException;
     }
 
     /**
@@ -252,6 +272,11 @@ public final class JavaController {
      * The latest completion asked for and not yet taken by the editing thread: only the latest is worked out.
      */
     private final AtomicReference<CompletionRequest> pendingCompletion = new AtomicReference<>();
+
+    /**
+     * What is asked about the code at the caret and not yet taken by the editing thread, at most one of a kind.
+     */
+    private final Map<Insight, Runnable> pendingInsight = Collections.synchronizedMap(new EnumMap<>(Insight.class));
 
     /**
      * The latest request for each file's inheritors not yet taken by the hierarchy thread.
@@ -430,7 +455,7 @@ public final class JavaController {
         }
         try (var _ = activities.start("Analysing " + request.file().getFileName())) {
             var java = editing.analyzerFor(request.file(), request.text());
-            BooleanSupplier cancelled = () -> pendingCompletion.get() != null;
+            BooleanSupplier cancelled = () -> (pendingCompletion.get() != null) || !pendingInsight.isEmpty();
             var analysis = java.analyze(request.file(), request.text(), request.unsaved(), cancelled, inspections);
             request.done().accept(new Analysed(request.file(), request.version(), analysis));
         } catch (CancellationException _) {
@@ -463,6 +488,51 @@ public final class JavaController {
      */
     private void completePending() {
         CpuUse.as(editing.use(Work.CODE_INSIGHT), this::completeWaiting);
+        CpuUse.as(editing.use(Work.CODE_INSIGHT), this::insightWaiting);
+    }
+
+    /**
+     * Works out something about the code at the caret of a file whose text is {@code text}, as {@link #complete} does
+     * completions: before the analyses waiting, stopping one that is running, and in place of an earlier request of its
+     * kind not yet started. {@code done} gets what {@code work} gives, or null when it fails.
+     */
+    public <T> void insight(Insight kind, Path file, String text, InsightWork<T> work, Consumer<T> done) {
+        var key = file.toAbsolutePath().normalize();
+        pendingInsight.put(kind, () -> {
+            T result = null;
+            try {
+                result = work.run(editing.analyzerFor(key, text), this::librarySource);
+            } catch (IOException | RuntimeException _) {
+                // Code javac cannot make sense of has nothing to show.
+            }
+            done.accept(result);
+        });
+        editing.submit(this::completePending);
+    }
+
+    private void insightWaiting() {
+        for (var kind : Insight.values()) {
+            var request = pendingInsight.remove(kind);
+            if (request != null) {
+                request.run();
+            }
+        }
+    }
+
+    /**
+     * The source of a library's or the JDK's class, or null when it has none.
+     */
+    private String librarySource(String qualifiedName) {
+        var index = libraries.get();
+        var type = index.type(qualifiedName);
+        if ((type == null) || !type.source()) {
+            return null;
+        }
+        try {
+            return Files.readString(index.open(type));
+        } catch (IOException _) {
+            return null;
+        }
     }
 
     private void completeWaiting() {
@@ -588,7 +658,7 @@ public final class JavaController {
         var qualified = pack + "." + name;
         var insert = creating ? name + "()" : name;
         var caret = creating ? name.length() + 1 : name.length();
-        offered.putIfAbsent(qualified, new Completion(name, name, pack, Completion.Kind.TYPE, insert, caret, 4, qualified));
+        offered.putIfAbsent(qualified, new Completion(name, name, pack, Completion.Kind.TYPE, insert, caret, 4, qualified, qualified));
     }
 
     /**

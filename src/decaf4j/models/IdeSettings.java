@@ -67,7 +67,8 @@ import jdk.incubator.json.JsonValue;
  * ({@code "gitStatus": false}), unless a project's settings turn them on; only the work turned off is written.
  * {@code preview} says an HTML or Markdown file opens showing its page rather than its source: the user's last choice
  * between the two in any such file's tab, which the next file shown takes. {@code foldImports} is false in
- * {@code editor} when a Java file opens with its imports shown rather than folded.
+ * {@code editor} when a Java file opens with its imports shown rather than folded, and {@code documentationOnHover} and
+ * {@code parametersAsTyped} there when those are not to show by themselves ({@link CodeInsight}).
  */
 public value record IdeSettings(String colorScheme,
                                 Map<String, List<String>> keymap,
@@ -81,7 +82,8 @@ public value record IdeSettings(String colorScheme,
                                 ReopenProjects reopenProjects,
                                 boolean preview,
                                 boolean foldImports,
-                                Set<Work> workOff) {
+                                Set<Work> workOff,
+                                CodeInsight insight) {
 
     public static final int VERSION = 1;
 
@@ -102,8 +104,18 @@ public value record IdeSettings(String colorScheme,
         ReopenProjects.ALL,
         false,
         true,
-        Set.of()
+        Set.of(),
+        CodeInsight.DEFAULT
     );
+
+    /**
+     * What the editor shows about the code by itself: the documentation of a name the mouse rests on, and a call's
+     * parameters as its arguments are typed. Both show on their keys either way.
+     */
+    public value record CodeInsight(boolean documentationOnHover, boolean parametersAsTyped) {
+
+        public static final CodeInsight DEFAULT = new CodeInsight(true, true);
+    }
 
     /**
      * Which projects open when decaf4j starts with none named: those open when it last ended, as in IntelliJ IDEA; only
@@ -190,6 +202,7 @@ public value record IdeSettings(String colorScheme,
         editorFont = withDefaults(editorFont, DEFAULT_EDITOR_FONT);
         javaStyle = (javaStyle == null) ? JavaCodeStyle.DEFAULT : javaStyle;
         importStyle = (importStyle == null) ? ImportStyle.DEFAULT : importStyle;
+        insight = (insight == null) ? CodeInsight.DEFAULT : insight;
         reopenProjects = (reopenProjects == null) ? ReopenProjects.ALL : reopenProjects;
         var sorted = new TreeMap<String, List<String>>();
         for (var entry : keymap.entrySet()) {
@@ -238,7 +251,8 @@ public value record IdeSettings(String colorScheme,
             reopenProjects,
             preview,
             foldImports,
-            workOff
+            workOff,
+            insight
         );
     }
 
@@ -256,7 +270,8 @@ public value record IdeSettings(String colorScheme,
             reopenProjects,
             preview,
             foldImports,
-            workOff
+            workOff,
+            insight
         );
     }
 
@@ -274,7 +289,8 @@ public value record IdeSettings(String colorScheme,
             reopenProjects,
             preview,
             foldImports,
-            workOff
+            workOff,
+            insight
         );
     }
 
@@ -292,7 +308,8 @@ public value record IdeSettings(String colorScheme,
             reopenProjects,
             preview,
             foldImports,
-            workOff
+            workOff,
+            insight
         );
     }
 
@@ -310,7 +327,8 @@ public value record IdeSettings(String colorScheme,
             reopenProjects,
             preview,
             foldImports,
-            workOff
+            workOff,
+            insight
         );
     }
 
@@ -328,7 +346,8 @@ public value record IdeSettings(String colorScheme,
             reopenProjects,
             preview,
             foldImports,
-            workOff
+            workOff,
+            insight
         );
     }
 
@@ -346,7 +365,8 @@ public value record IdeSettings(String colorScheme,
             reopenProjects,
             preview,
             foldImports,
-            workOff
+            workOff,
+            insight
         );
     }
 
@@ -364,7 +384,8 @@ public value record IdeSettings(String colorScheme,
             reopenProjects,
             preview,
             foldImports,
-            workOff
+            workOff,
+            insight
         );
     }
 
@@ -382,7 +403,8 @@ public value record IdeSettings(String colorScheme,
             reopenProjects,
             preview,
             foldImports,
-            workOff
+            workOff,
+            insight
         );
     }
 
@@ -400,7 +422,8 @@ public value record IdeSettings(String colorScheme,
             choice,
             preview,
             foldImports,
-            workOff
+            workOff,
+            insight
         );
     }
 
@@ -418,7 +441,8 @@ public value record IdeSettings(String colorScheme,
             reopenProjects,
             showPreview,
             foldImports,
-            workOff
+            workOff,
+            insight
         );
     }
 
@@ -436,7 +460,27 @@ public value record IdeSettings(String colorScheme,
             reopenProjects,
             preview,
             fold,
-            workOff
+            workOff,
+            insight
+        );
+    }
+
+    public IdeSettings withInsight(CodeInsight newInsight) {
+        return new IdeSettings(
+            colorScheme,
+            keymap,
+            interfaceFont,
+            editorFont,
+            javaStyle,
+            importStyle,
+            reopenTerminals,
+            agentsInEditor,
+            confirmExit,
+            reopenProjects,
+            preview,
+            foldImports,
+            workOff,
+            newInsight
         );
     }
 
@@ -472,7 +516,8 @@ public value record IdeSettings(String colorScheme,
             reopenProjects,
             preview,
             foldImports,
-            off
+            off,
+            insight
         );
     }
 
@@ -490,6 +535,9 @@ public value record IdeSettings(String colorScheme,
             // Left out while it is the default, folded.
             editor.put("foldImports", JsonBoolean.of(false));
         }
+        // Left out while they are on, the default.
+        editor.put("documentationOnHover", insight.documentationOnHover() ? null : JsonBoolean.of(false));
+        editor.put("parametersAsTyped", insight.parametersAsTyped() ? null : JsonBoolean.of(false));
         var keys = new LinkedHashMap<String, JsonValue>();
         for (var entry : keymap.entrySet()) {
             keys.put(entry.getKey(), JsonArray.of(entry.getValue().stream().map(JsonString::of).toList()));
@@ -562,7 +610,11 @@ public value record IdeSettings(String colorScheme,
             ReopenProjects.byKey(JsonData.string(JsonData.member(json, "system"), "reopenProjects", "")),
             JsonData.bool(editor, "preview", false),
             JsonData.bool(editor, "foldImports", true),
-            workOff(JsonData.members(json, "background"))
+            workOff(JsonData.members(json, "background")),
+            new CodeInsight(
+                JsonData.bool(editor, "documentationOnHover", true),
+                JsonData.bool(editor, "parametersAsTyped", true)
+            )
         );
     }
 

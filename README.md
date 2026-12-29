@@ -59,6 +59,13 @@ project without one.
 The JUnit Platform's launcher, which Maven and Gradle add only while they run tests, is taken from the cache the project's
 JUnit is in. When it isn't there, Gradle or Maven downloads it.
 
+### Documentation and parameters
+
+**Quick Documentation** (Ctrl+Q; F1 on macOS) shows the Javadoc of the name at the caret, as does resting the mouse on a
+name. **Parameter Info** (Ctrl+P) shows what a call takes, as typing its arguments does. Settings › Code Editing turns off
+what shows by itself. Library classes have documentation when their sources were imported with them, and the JDK's when
+the JDK has its `src.zip`.
+
 ### Profiling a running program
 
 The **Profile** menu works on any JVM you run (Java 11 or newer), whether or not decaf4j started it, with no flags or agent:

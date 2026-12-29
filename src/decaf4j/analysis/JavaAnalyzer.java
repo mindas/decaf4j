@@ -13,6 +13,7 @@ import com.sun.source.tree.NewClassTree;
 import com.sun.source.tree.ParameterizedTypeTree;
 import com.sun.source.tree.Tree;
 import com.sun.source.tree.VariableTree;
+import com.sun.source.util.DocTrees;
 import com.sun.source.util.JavacTask;
 import com.sun.source.util.DocTrees;
 import com.sun.source.util.SourcePositions;
@@ -86,6 +87,11 @@ public final class JavaAnalyzer implements AutoCloseable {
      */
     private static final Comparator<Declaration.InSource> IN_ORDER = Comparator.comparing((Declaration.InSource at) -> at.file().toString())
         .thenComparing(Declaration.InSource::pos, Comparator.comparingInt(Pos::line).thenComparingInt(Pos::column));
+
+    /**
+     * The release sources are parsed at to read their documentation: this JDK's, which takes all that older ones do.
+     */
+    private static final String NEWEST = Integer.toString(Runtime.version().feature());
 
     private final JavaSetup setup;
     private final JavaCompiler compiler;
@@ -531,6 +537,119 @@ public final class JavaAnalyzer implements AutoCloseable {
         var found = new JavaCompletion(task, setup.sourceRoots()).complete(unit);
         var importSpot = Completions.ImportSpot.in(text.lines().toList());
         return new Completions(lines.pos(prepared.start()), found.place(), found.items(), importSpot);
+    }
+
+    /**
+     * What the call around {@code pos} can take, in a file whose text is {@code text}, with the other files open in the
+     * editor as {@code unsaved} has them, and the names and documentation of libraries' parameters from {@code libraries};
+     * null when there is no call there, or none javac knows a method for.
+     */
+    public ParameterInfo parameterInfo(Path file,
+                                       String text,
+                                       Pos pos,
+                                       Map<Path, String> unsaved,
+                                       SourceLookup libraries) throws IOException {
+        var lines = Lines.of(text);
+        var offset = lines.offset(pos);
+        var call = CallSite.at(text, offset);
+        if (call == null) {
+            return null;
+        }
+        var sources = sources(unsaved);
+        var target = source(sources, file, Calls.prepare(text, call, offset));
+        var task = task(sources, new DiagnosticCollector<>(), List.of(target));
+        var unit = parse(task).getFirst();
+        analyzeOnly(task, List.of(unit));
+        var context = new Context(task);
+        return new Calls(context, sourceDocs(context, unsaved, libraries)).find(unit, lines.pos(call.open()), call);
+    }
+
+    /**
+     * The documentation of what the name at {@code pos} in a file refers to, or, where there is no name, of the method
+     * being called there; {@code libraries} gives the sources of libraries' classes. Null when there is neither.
+     */
+    public Documentation documentation(Path file,
+                                       String text,
+                                       Pos pos,
+                                       Map<Path, String> unsaved,
+                                       SourceLookup libraries) throws IOException {
+        var sources = sources(unsaved);
+        var target = source(sources, file, text);
+        var task = task(sources, new DiagnosticCollector<>(), List.of(target));
+        var unit = parse(task).getFirst();
+        analyzeOnly(task, List.of(unit));
+        var context = new Context(task);
+        var offset = Lines.of(text).offset(pos);
+        var element = context.namedAt(unit, offset);
+        if (element != null) {
+            return new Documenter(context, sourceDocs(context, unsaved, libraries)).document(element);
+        }
+        return callDocumentation(file, text, callAt(text, offset), sources, unsaved, libraries);
+    }
+
+    /**
+     * The call whose name or arguments {@code offset} is in, or null.
+     */
+    private static CallSite callAt(String text, int offset) {
+        var end = Math.min(offset, text.length());
+        while ((end < text.length()) && Character.isJavaIdentifierPart(text.charAt(end))) {
+            end++;
+        }
+        var named = (end > 0) && Character.isJavaIdentifierPart(text.charAt(end - 1)) && (end < text.length()) && (text.charAt(end) == '(');
+        return CallSite.at(text, named ? end + 1 : offset);
+    }
+
+    /**
+     * The documentation of the method a call javac cannot resolve yet, as while it is typed, is most likely of.
+     */
+    private Documentation callDocumentation(Path file,
+                                            String text,
+                                            CallSite call,
+                                            Map<Path, SourceText> sources,
+                                            Map<Path, String> unsaved,
+                                            SourceLookup libraries) throws IOException {
+        if (call == null) {
+            return null;
+        }
+        var target = source(sources, file, Calls.prepare(text, call, call.argumentStart()));
+        var task = task(sources, new DiagnosticCollector<>(), List.of(target));
+        var unit = parse(task).getFirst();
+        analyzeOnly(task, List.of(unit));
+        var context = new Context(task);
+        var docs = sourceDocs(context, unsaved, libraries);
+        var method = new Calls(context, docs).likeliest(unit, call);
+        return (method == null) ? null : new Documenter(context, docs).document(method);
+    }
+
+    /**
+     * The documentation of what a key names ({@link Documentation#key}), as it is seen from a file whose text is
+     * {@code text}; null when there is no such thing.
+     */
+    public Documentation documentation(Path file,
+                                       String text,
+                                       String key,
+                                       Map<Path, String> unsaved,
+                                       SourceLookup libraries) throws IOException {
+        var sources = sources(unsaved);
+        var target = source(sources, file, text);
+        var task = task(sources, new DiagnosticCollector<>(), List.of(target));
+        parseAndEnter(task, () -> false);
+        var context = new Context(task);
+        var documenter = new Documenter(context, sourceDocs(context, unsaved, libraries));
+        var element = documenter.links().element(key);
+        return (element == null) ? null : documenter.document(element);
+    }
+
+    private SourceDocs sourceDocs(Context context, Map<Path, String> unsaved, SourceLookup libraries) {
+        var open = new HashMap<String, String>();
+        unsaved.forEach((path, content) -> open.put(path.toAbsolutePath().normalize().toString(), content));
+        return new SourceDocs(context, open, libraries, (name, content) -> {
+            var alone = new SourceText(Path.of("/" + name), content);
+            var options = List.of("--enable-preview", "--release", NEWEST);
+            var task = (JavacTask) compiler.getTask(null, standard, new DiagnosticCollector<>(), options, null, List.of(alone));
+            var unit = parse(task).getFirst();
+            return new SourceDocs.Parsed(DocTrees.instance(task), unit);
+        });
     }
 
     /**
@@ -1041,7 +1160,7 @@ public final class JavaAnalyzer implements AutoCloseable {
         return source;
     }
 
-    private static String read(Path file) {
+    static String read(Path file) {
         try {
             if (Files.size(file) > 5_000_000) {
                 return null;
@@ -1176,6 +1295,25 @@ public final class JavaAnalyzer implements AutoCloseable {
             for (var use : names(unit)) {
                 if ((use.start() <= offset) && (offset <= use.end())) {
                     found = use.element();
+                    if (offset < use.end()) {
+                        break;
+                    }
+                }
+            }
+            return found;
+        }
+
+        /**
+         * What the name at an offset refers to, as documentation is asked for it: the constructor for the class of a
+         * {@code new}, which has a documentation of its own; null when there is no name javac could resolve.
+         */
+        Element namedAt(CompilationUnitTree unit, int offset) {
+            Element found = null;
+            for (var use : names(unit)) {
+                var known = use.element().asType().getKind() != TypeKind.ERROR;
+                if (known && (use.start() <= offset) && (offset <= use.end())) {
+                    var constructor = use.constructor();
+                    found = ((constructor != null) && !use.declaring()) ? constructor : use.element();
                     if (offset < use.end()) {
                         break;
                     }
@@ -1345,7 +1483,7 @@ public final class JavaAnalyzer implements AutoCloseable {
         /**
          * The methods a method overrides or implements: on each path up its type's supertypes, the nearest.
          */
-        private List<ExecutableElement> overridden(ExecutableElement method) {
+        List<ExecutableElement> overridden(ExecutableElement method) {
             var found = new ArrayList<ExecutableElement>();
             if (!(method.getEnclosingElement() instanceof TypeElement type) || method.getModifiers().contains(Modifier.STATIC)) {
                 return found;

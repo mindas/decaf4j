@@ -2,6 +2,9 @@ package decaf4j.views;
 
 import com.google.common.escape.Escaper;
 import com.google.common.html.HtmlEscapers;
+import decaf4j.analysis.CallSite;
+import decaf4j.analysis.Documentation;
+import decaf4j.analysis.ParameterInfo;
 import decaf4j.models.Document;
 import decaf4j.models.Folds;
 import decaf4j.models.LineComments;
@@ -42,12 +45,14 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Consumer;
 import java.util.function.IntFunction;
 import javax.swing.AbstractAction;
 import javax.swing.Icon;
 import javax.swing.JComponent;
 import javax.swing.JScrollPane;
 import javax.swing.JViewport;
+import javax.swing.KeyStroke;
 import javax.swing.Scrollable;
 import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
@@ -102,6 +107,34 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
          */
         default void showContextActions(CodeEditor editor) {
         }
+
+        /**
+         * Asks what the call around the caret takes: {@code explicit} when the user asked, by its key, not when typing did;
+         * the answer comes back through {@link CodeEditor#showParameters}.
+         */
+        default void parameterInfo(CodeEditor editor, boolean explicit) {
+        }
+
+        /**
+         * Asks for the documentation of the name at a position, or of the call there: {@code hover} when the mouse rests
+         * on it rather than the user asking by its key; the answer comes back through
+         * {@link CodeEditor#showDocumentation}.
+         */
+        default void documentation(CodeEditor editor, Pos pos, boolean hover) {
+        }
+
+        /**
+         * Gets the documentation of what a key names; {@code done} gets it on the event dispatch thread, or null.
+         */
+        default void documentation(CodeEditor editor, String key, Consumer<Documentation> done) {
+            done.accept(null);
+        }
+
+        /**
+         * Opens the source of what is documented.
+         */
+        default void openSource(CodeEditor editor, Documentation documentation) {
+        }
     }
 
     /**
@@ -150,6 +183,39 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
     private int baselineOffset;
     private final Timer caretTimer;
     private final Timer flashTimer;
+
+    /**
+     * How long after a call's {@code (} or comma its parameters show, so that they do not when typing goes on at once.
+     */
+    private static final int PARAMETERS_MILLIS = 400;
+
+    /**
+     * How long the mouse rests on a name before its documentation shows, as IntelliJ IDEA waits.
+     */
+    private static final int HOVER_MILLIS = 600;
+
+    private final Timer parameterTimer = new Timer(PARAMETERS_MILLIS, _ -> askParameters());
+    private final Timer hoverTimer = new Timer(HOVER_MILLIS, _ -> hover());
+
+    /**
+     * What a call takes, shown over it; null before it first is.
+     */
+    private ParameterPopup parameters;
+
+    /**
+     * Quick documentation; null before it first shows.
+     */
+    private DocumentationPopup documentation;
+
+    /**
+     * Whether the documentation of the completion chosen shows, as asked for while the list did.
+     */
+    private boolean documentCompletions;
+
+    /**
+     * Where the mouse rested when documentation was asked for, while it is still there.
+     */
+    private Pos hovered;
     private Gutter gutter;
     private Pos caret = new Pos(0, 0);
     private Pos anchor = caret;
@@ -230,6 +296,8 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
             repaint();
         });
         flashTimer.setRepeats(false);
+        parameterTimer.setRepeats(false);
+        hoverTimer.setRepeats(false);
         document.addListener(this);
         installKeyBindings();
         installListeners();
@@ -639,6 +707,251 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
     }
 
     /**
+     * Shows what a call takes, unless the caret has left the call since that was asked.
+     */
+    void showParameters(ParameterInfo info) {
+        var call = callAtCaret();
+        if ((call == null) || !openOf(call).equals(info.open())) {
+            return;
+        }
+        if (parameters == null) {
+            parameters = new ParameterPopup(this);
+        }
+        parameters.show(info);
+        parameters.setIndex(call.index());
+    }
+
+    ParameterPopup parameters() {
+        return parameters;
+    }
+
+    private boolean showsParameters() {
+        return (parameters != null) && parameters.isShowing();
+    }
+
+    void hideParameters() {
+        parameterTimer.stop();
+        if (parameters != null) {
+            parameters.hide();
+        }
+    }
+
+    /**
+     * Asks for the parameters of the call at the caret, when it is still in one and the editor has the keyboard.
+     */
+    private void askParameters() {
+        if (hasFocus()) {
+            host.parameterInfo(this, false);
+        }
+    }
+
+    private CallSite callAtCaret() {
+        return CallSite.at(document.text(new Pos(0, 0), document.end()), offsetOf(caret));
+    }
+
+    private int offsetOf(Pos pos) {
+        return document.text(new Pos(0, 0), pos).length();
+    }
+
+    private Pos openOf(CallSite call) {
+        var before = document.text(new Pos(0, 0), document.end()).substring(0, call.open());
+        var line = (int) before.chars().filter(c -> c == '\n').count();
+        return new Pos(line, before.length() - before.lastIndexOf('\n') - 1);
+    }
+
+    /**
+     * Has the parameters shown follow the caret: to another argument, to another call, or away when it is in none.
+     */
+    private void updateParameters() {
+        if (!showsParameters()) {
+            return;
+        }
+        var call = callAtCaret();
+        if (call == null) {
+            hideParameters();
+        } else if (openOf(call).equals(parameters.open())) {
+            if (parameters.setIndex(call.index())) {
+                // Whether the argument left fits is told now.
+                parameterTimer.restart();
+            }
+        } else {
+            parameters.hide();
+            host.parameterInfo(this, false);
+        }
+    }
+
+    /**
+     * Shows the documentation of the name at {@code pos}, asked for by the key or, {@code hover}, by the mouse resting on
+     * it, unless it has left it since.
+     */
+    void showDocumentation(Pos pos, Documentation found, boolean hover) {
+        if (hover && ((hovered == null) || !hovered.equals(pos))) {
+            return;
+        }
+        documentation().showAt(wordBounds(pos), found, hover);
+    }
+
+    /**
+     * The documentation's popup, showing or not.
+     */
+    DocumentationPopup documentation() {
+        if (documentation == null) {
+            documentation = new DocumentationPopup(this, new DocumentationPopup.Actions() {
+                @Override
+                public void follow(String key, Consumer<Documentation> done) {
+                    host.documentation(CodeEditor.this, key, done);
+                }
+
+                @Override
+                public void openSource(Documentation shown) {
+                    host.openSource(CodeEditor.this, shown);
+                }
+            });
+        }
+        return documentation;
+    }
+
+    private boolean showsDocumentation() {
+        return (documentation != null) && documentation.isShowing();
+    }
+
+    void hideDocumentation() {
+        hovered = null;
+        hoverTimer.stop();
+        if (documentation != null) {
+            documentation.hide();
+        }
+    }
+
+    /**
+     * Quick Documentation: of the completion chosen, while the list shows, and of each chosen after it; else of the name
+     * at the caret, or the call it is in.
+     */
+    private void quickDocumentation() {
+        if (showsDocumentation() && !documentation.isByMouse()) {
+            documentCompletions = false;
+            hideDocumentation();
+            return;
+        }
+        if (isCompleting()) {
+            documentCompletions = true;
+            documentCompletion();
+            return;
+        }
+        host.documentation(this, caret, false);
+    }
+
+    /**
+     * Shows the documentation of the completion chosen beside the list, once the user asked for one.
+     */
+    private void documentCompletion() {
+        if (!documentCompletions || !isCompleting()) {
+            return;
+        }
+        var chosen = completion.selected();
+        var key = (chosen == null) ? null : chosen.completion().key();
+        if (key == null) {
+            hideDocumentation();
+            return;
+        }
+        host.documentation(this, key, found -> {
+            if (isCompleting() && documentCompletions && (completion.selected() == chosen)) {
+                if (found == null) {
+                    hideDocumentation();
+                } else {
+                    documentation().showBeside(completion.view(), found);
+                }
+            }
+        });
+    }
+
+    /**
+     * Where the name at a position is, in the editor.
+     */
+    private Rectangle wordBounds(Pos pos) {
+        var line = document.line(pos.line());
+        var start = Math.min(pos.column(), line.length());
+        var end = start;
+        while ((start > 0) && Character.isJavaIdentifierPart(line.charAt(start - 1))) {
+            start--;
+        }
+        while ((end < line.length()) && Character.isJavaIdentifierPart(line.charAt(end))) {
+            end++;
+        }
+        var left = Math.round(xFor(new Pos(pos.line(), start)));
+        var right = Math.round(xFor(new Pos(pos.line(), end)));
+        return new Rectangle(left, topOf(pos.line()), Math.max(1, right - left), lineHeight);
+    }
+
+    /**
+     * Hands a key to the documentation while it shows: the arrows and Page Up and Page Down scroll it, Escape closes it,
+     * and any other but a modifier closes it and does what it does. Returns whether it took the key.
+     */
+    private boolean documentationKey(KeyEvent event) {
+        if (!showsDocumentation() || isCompleting()) {
+            return false;
+        }
+        var plain = event.getModifiersEx() == 0;
+        switch (event.getKeyCode()) {
+            case KeyEvent.VK_ESCAPE -> hideDocumentation();
+            case KeyEvent.VK_UP, KeyEvent.VK_DOWN, KeyEvent.VK_PAGE_UP, KeyEvent.VK_PAGE_DOWN -> {
+                if (!plain || documentation.isByMouse()) {
+                    hideDocumentation();
+                    return false;
+                }
+                var down = (event.getKeyCode() == KeyEvent.VK_DOWN) || (event.getKeyCode() == KeyEvent.VK_PAGE_DOWN);
+                var pages = (event.getKeyCode() == KeyEvent.VK_PAGE_UP) || (event.getKeyCode() == KeyEvent.VK_PAGE_DOWN);
+                documentation.scroll(down ? 1 : -1, pages);
+            }
+            case KeyEvent.VK_CONTROL, KeyEvent.VK_SHIFT, KeyEvent.VK_ALT, KeyEvent.VK_META, KeyEvent.VK_ALT_GRAPH -> {
+                return false;
+            }
+            default -> {
+                // The key that shows documentation hides it itself.
+                if (!Keymap.current().keys(IdeAction.QUICK_DOCUMENTATION).contains(KeyStroke.getKeyStrokeForEvent(event))) {
+                    hideDocumentation();
+                }
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * The mouse rests in the editor: shows the documentation of the name under it, when it is on one with no problem,
+     * whose message shows there instead.
+     */
+    private void hover() {
+        var at = (lastMouse == null) ? null : charAt(lastMouse);
+        if ((at == null) || !hasFocus() || isCompleting() || showsParameters() || !CodeStyles.insight().documentationOnHover()) {
+            return;
+        }
+        var line = document.line(at.line());
+        var onName = (at.column() < line.length()) && Character.isJavaIdentifierPart(line.charAt(at.column()));
+        for (var squiggle : squiggles) {
+            onName &= !covers(squiggle, at);
+        }
+        if (onName && (!showsDocumentation() || documentation.isByMouse())) {
+            hovered = at;
+            host.documentation(this, at, true);
+        }
+    }
+
+    /**
+     * The mouse moved: documentation it brought up goes when it leaves both that and its name, and the wait for the next
+     * starts again.
+     */
+    private void hoverMoved() {
+        if (showsDocumentation() && documentation.isByMouse() && !documentation.isUnderMouse()) {
+            hideDocumentation();
+        }
+        if (!showsDocumentation()) {
+            hovered = null;
+            hoverTimer.restart();
+        }
+    }
+
+    /**
      * What has been typed of a name from {@code start} to the caret, or null when the caret is not in it.
      */
     private String typedSince(Pos start) {
@@ -668,8 +981,10 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
         var typed = typedSince(completion.start());
         if (typed == null) {
             completion.hide();
+            hideDocumentation();
         } else {
             completion.filter(typed);
+            documentCompletion();
         }
     }
 
@@ -685,6 +1000,7 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
         var start = completion.start();
         var importLine = completion.importLine();
         completion.hide();
+        hideDocumentation();
         if ((item == null) || !editable) {
             return;
         }
@@ -710,6 +1026,9 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
         moveCaretTo(new Pos(start.line(), start.column() + caretIn));
         var inside = insert.endsWith("()") && (caretIn == insert.length() - 1);
         completedParenthesis = inside ? new Pos(start.line(), start.column() + insert.length() - 2) : null;
+        if (inside && CodeStyles.insight().parametersAsTyped()) {
+            host.parameterInfo(this, false);
+        }
     }
 
     /**
@@ -726,11 +1045,15 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
             case KeyEvent.VK_PAGE_UP -> completion.move(-completion.page());
             case KeyEvent.VK_PAGE_DOWN -> completion.move(completion.page());
             case KeyEvent.VK_ENTER, KeyEvent.VK_TAB -> acceptCompletion();
-            case KeyEvent.VK_ESCAPE -> completion.hide();
+            case KeyEvent.VK_ESCAPE -> {
+                completion.hide();
+                hideDocumentation();
+            }
             default -> {
                 return false;
             }
         }
+        documentCompletion();
         return true;
     }
 
@@ -955,6 +1278,10 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
         repaint();
         if (gutter != null) {
             gutter.repaint();
+        }
+        if (showsParameters()) {
+            // Other methods may fit what is typed now.
+            parameterTimer.restart();
         }
         host.documentChanged(this);
     }
@@ -1522,6 +1849,7 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
             completedParenthesis = null;
         }
         updateCompletion();
+        updateParameters();
         host.caretMoved(this);
     }
 
@@ -1894,6 +2222,8 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
         bind(IdeAction.NEXT_PROBLEM, this::goToNextProblem);
         bind(IdeAction.PREVIOUS_PROBLEM, this::goToPreviousProblem);
         bind(IdeAction.COMPLETE, () -> host.complete(this, true));
+        bind(IdeAction.PARAMETER_INFO, () -> host.parameterInfo(this, true));
+        bind(IdeAction.QUICK_DOCUMENTATION, this::quickDocumentation);
         bind(IdeAction.SHOW_CONTEXT_MENU, this::contextMenuAtCaret);
         bind(IdeAction.SHOW_CONTEXT_ACTIONS, () -> host.showContextActions(this));
         Keymap.follow(this, this::applyKeymap);
@@ -1942,12 +2272,19 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
                 if ((c == '.') && editable) {
                     host.complete(CodeEditor.this, false);
                 }
+                if (((c == '(') || (c == ',')) && editable && CodeStyles.insight().parametersAsTyped()) {
+                    parameterTimer.restart();
+                }
             }
-
 
             @Override
             public void keyPressed(KeyEvent event) {
-                if (completionKey(event)) {
+                if (completionKey(event) || documentationKey(event)) {
+                    event.consume();
+                    return;
+                }
+                if ((event.getKeyCode() == KeyEvent.VK_ESCAPE) && showsParameters()) {
+                    hideParameters();
                     event.consume();
                     return;
                 }
@@ -1967,6 +2304,7 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
             @Override
             public void mousePressed(MouseEvent event) {
                 requestFocusInWindow();
+                hideDocumentation();
                 if (event.isPopupTrigger()) {
                     contextMenu(event.getPoint());
                     return;
@@ -2023,11 +2361,13 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
             public void mouseMoved(MouseEvent event) {
                 lastMouse = event.getPoint();
                 updateLink(event.getPoint(), isNavigationGesture(event));
+                hoverMoved();
             }
 
             @Override
             public void mouseExited(MouseEvent event) {
                 lastMouse = null;
+                hoverTimer.stop();
                 clearLink();
             }
         };
@@ -2045,6 +2385,8 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
             public void focusLost(FocusEvent event) {
                 caretTimer.stop();
                 hideCompletions();
+                hideParameters();
+                hideDocumentation();
                 clearLink();
                 repaintCaret();
             }

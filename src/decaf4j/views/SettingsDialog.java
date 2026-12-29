@@ -86,6 +86,7 @@ final class SettingsDialog extends JDialog {
     private static final String KEYMAP = "Keymap";
     static final String CODE_STYLE = "Code Style";
     static final String IMPORTS = "Imports";
+    static final String CODE_EDITING = "Code Editing";
     static final String TERMINAL = "Terminal";
     static final String SYSTEM = "System";
     static final String BACKGROUND = "Background Work";
@@ -141,7 +142,19 @@ final class SettingsDialog extends JDialog {
     private final JPanel content = new JPanel(cards);
     private final CodeStylePage codeStylePage;
     private final ImportsPage importsPage;
-    private final JList<String> pages = new JList<>(new String[] {EDITOR_COLOURS, FONTS, KEYMAP, CODE_STYLE, IMPORTS, TERMINAL, BACKGROUND, SYSTEM});
+    private final JList<String> pages = new JList<>(new String[] {
+        EDITOR_COLOURS,
+        FONTS,
+        KEYMAP,
+        CODE_STYLE,
+        IMPORTS,
+        CODE_EDITING,
+        TERMINAL,
+        BACKGROUND,
+        SYSTEM
+    });
+    private final JCheckBox documentationOnHover = new JCheckBox("Show a name's documentation when the mouse rests on it");
+    private final JCheckBox parametersAsTyped = new JCheckBox("Show a call's parameters as its arguments are typed");
     private final JCheckBox confirmExit = new JCheckBox("Confirm before exiting decaf4j");
 
     /**
@@ -233,6 +246,8 @@ final class SettingsDialog extends JDialog {
         importsPage = new ImportsPage(settings.importStyle(), settings.foldImports(), previewTab("Sample.java", ""));
         reopenTerminals.setSelected(settings.reopenTerminals());
         agentsInEditor.setSelected(settings.agentsInEditor());
+        documentationOnHover.setSelected(settings.insight().documentationOnHover());
+        parametersAsTyped.setSelected(settings.insight().parametersAsTyped());
         confirmExit.setSelected(settings.confirmExit());
         reopenProjects.setSelectedIndex(settings.reopenProjects().ordinal());
         for (var work : Work.switchables()) {
@@ -370,6 +385,14 @@ final class SettingsDialog extends JDialog {
         return workBoxes.get(work);
     }
 
+    JCheckBox documentationOnHoverBox() {
+        return documentationOnHover;
+    }
+
+    JCheckBox parametersAsTypedBox() {
+        return parametersAsTyped;
+    }
+
     JCheckBox confirmExitBox() {
         return confirmExit;
     }
@@ -469,6 +492,7 @@ final class SettingsDialog extends JDialog {
                 .withFoldImports(importsPage.foldBox().isSelected())
                 .withReopenTerminals(reopenTerminals.isSelected())
                 .withAgentsInEditor(agentsInEditor.isSelected())
+                .withInsight(new IdeSettings.CodeInsight(documentationOnHover.isSelected(), parametersAsTyped.isSelected()))
                 .withConfirmExit(confirmExit.isSelected())
                 .withReopenProjects(ReopenProjects.values()[reopenProjects.getSelectedIndex()]);
             for (var entry : workBoxes.entrySet()) {
@@ -673,6 +697,28 @@ final class SettingsDialog extends JDialog {
     }
 
     /**
+     * The Code Editing page: what the editor shows about the code by itself.
+     */
+    private JComponent codeEditingPage() {
+        var hint = new JLabel("<html>Each also shows when asked for, by the keys of Quick Documentation and Parameter Info.</html>");
+        hint.setForeground(Theme.hint());
+        var choices = new JPanel(new GridBagLayout());
+        var at = new GridBagConstraints();
+        at.gridx = 0;
+        at.fill = GridBagConstraints.HORIZONTAL;
+        at.weightx = 1;
+        at.anchor = GridBagConstraints.NORTHWEST;
+        at.insets = new Insets(0, 0, 8, 0);
+        choices.add(documentationOnHover, at);
+        choices.add(parametersAsTyped, at);
+        choices.add(hint, at);
+        var page = new JPanel(new BorderLayout());
+        page.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
+        page.add(choices, BorderLayout.NORTH);
+        return page;
+    }
+
+    /**
      * The System page: whether decaf4j asks before it ends, and which projects it opens when it starts, as IntelliJ
      * IDEA's System Settings have them.
      */
@@ -805,6 +851,7 @@ final class SettingsDialog extends JDialog {
         content.add(keymapPage, KEYMAP);
         content.add(codeStylePage, CODE_STYLE);
         content.add(importsPage, IMPORTS);
+        content.add(codeEditingPage(), CODE_EDITING);
         content.add(terminalPage(), TERMINAL);
         content.add(backgroundPage(), BACKGROUND);
         content.add(systemPage(), SYSTEM);

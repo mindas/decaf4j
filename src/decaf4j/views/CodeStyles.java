@@ -7,13 +7,14 @@ import decaf4j.models.JavaCodeStyle;
 /**
  * The code style and the import style in use, which Reformat Code and Optimize Imports follow: those of the IDE's
  * settings, put in use when decaf4j starts and when the Settings dialog applies new ones; and whether a Java file opens
- * with its imports folded.
+ * with its imports folded, and what the editor shows about the code by itself.
  */
 final class CodeStyles {
 
     private static volatile JavaCodeStyle java = JavaCodeStyle.DEFAULT;
     private static volatile ImportStyle imports = ImportStyle.DEFAULT;
     private static volatile boolean foldImports = IdeSettings.DEFAULT.foldImports();
+    private static volatile IdeSettings.CodeInsight insight = IdeSettings.CodeInsight.DEFAULT;
 
     private CodeStyles() {
     }
@@ -22,6 +23,7 @@ final class CodeStyles {
         java = settings.javaStyle();
         imports = settings.importStyle();
         foldImports = settings.foldImports();
+        insight = settings.insight();
     }
 
     static JavaCodeStyle java() {
@@ -34,5 +36,12 @@ final class CodeStyles {
 
     static boolean foldImports() {
         return foldImports;
+    }
+
+    /**
+     * What the editor shows about the code by itself.
+     */
+    static IdeSettings.CodeInsight insight() {
+        return insight;
     }
 }
