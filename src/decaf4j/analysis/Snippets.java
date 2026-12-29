@@ -15,7 +15,6 @@ import com.sun.source.util.TreeScanner;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -271,7 +270,8 @@ final class Snippets {
         private final Set<String> imported = new TreeSet<>();
         private final Set<String> simpleNames = new HashSet<>();
         private final Set<String> declared = new HashSet<>();
-        private final Set<String> added = new LinkedHashSet<>();
+        private final Set<String> added = new TreeSet<>();
+        private final Set<String> used = new TreeSet<>();
 
         TypeNames(CompilationUnitTree unit) {
             packageName = (unit.getPackageName() == null) ? "" : unit.getPackageName().toString();
@@ -349,6 +349,7 @@ final class Snippets {
                 var simple = outer.getSimpleName().toString();
                 var qualified = outer.getQualifiedName().toString();
                 var pkg = ((PackageElement) outer.getEnclosingElement()).getQualifiedName().toString();
+                used.add(qualified);
                 String first;
                 if (pkg.equals("java.lang") || pkg.equals(packageName) || imported.contains(qualified) || added.contains(qualified)) {
                     first = (declared.contains(simple) && !pkg.equals(packageName)) ? qualified : simple;
@@ -374,6 +375,13 @@ final class Snippets {
 
         Set<String> added() {
             return added;
+        }
+
+        /**
+         * The outermost classes of all the types written, by their qualified names, imported already or not.
+         */
+        Set<String> used() {
+            return used;
         }
     }
 

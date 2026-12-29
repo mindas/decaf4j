@@ -50,6 +50,9 @@ enum IdeAction {
     BACK(Scope.MAIN, "navigate.back", "Navigate", "Back", "ctrl alt LEFT"),
     FORWARD(Scope.MAIN, "navigate.forward", "Navigate", "Forward", "ctrl alt RIGHT"),
 
+    GENERATE(Scope.MAIN, "code.generate", "Code", "Generate…", "alt INSERT"),
+    OVERRIDE_METHODS(Scope.MAIN, "code.overrideMethods", "Code", "Override Methods…", "ctrl O"),
+    IMPLEMENT_METHODS(Scope.MAIN, "code.implementMethods", "Code", "Implement Methods…", "ctrl I"),
     REFORMAT_CODE(Scope.MAIN, "code.reformat", "Code", "Reformat Code", "ctrl alt L"),
     OPTIMIZE_IMPORTS(Scope.MAIN, "code.optimizeImports", "Code", "Optimize Imports", "ctrl alt O"),
 

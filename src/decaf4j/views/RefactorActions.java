@@ -3,6 +3,7 @@ package decaf4j.views;
 import com.google.common.html.HtmlEscapers;
 import decaf4j.analysis.ChangeSignature;
 import decaf4j.analysis.Extract;
+import decaf4j.analysis.Generated;
 import decaf4j.analysis.Inline;
 import decaf4j.analysis.Refactoring;
 import decaf4j.controllers.JavaController;
@@ -11,6 +12,7 @@ import decaf4j.models.Pos;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -119,7 +121,7 @@ final class RefactorActions {
      * The file and text a refactoring starts from, where the caret and selection were, and the other files as the editor
      * has them.
      */
-    private value record Start(EditorTab tab, Path file, String text, int version, Pos caret, Pos from, Pos to, Map<Path, String> unsaved) {
+    value record Start(EditorTab tab, Path file, String text, int version, Pos caret, Pos from, Pos to, Map<Path, String> unsaved) {
 
         /**
          * Whether the text is still what the refactoring started from.
@@ -408,7 +410,7 @@ final class RefactorActions {
      * Where a refactoring starts: the tab being edited, when it is one of the project's Java files; else null, after
      * saying so.
      */
-    private Start start(IdeAction action) {
+    Start start(IdeAction action) {
         var tab = frame.activeTab();
         if ((tab == null) || !frame.analysable(tab)) {
             frame.showMessage(action.label().replace("…", "") + " works in the project's Java files");
@@ -431,7 +433,7 @@ final class RefactorActions {
      * Works out what a refactoring's dialog needs in the background, then, if the text has not changed meanwhile, hands
      * it to {@code then} on the event thread; says {@code nothing} when there is nothing there to refactor.
      */
-    private <T> void prepare(Start start, String activity, JavaController.RefactoringWork<T> work, String nothing, Consumer<T> then) {
+    <T> void prepare(Start start, String activity, JavaController.RefactoringWork<T> work, String nothing, Consumer<T> then) {
         java.refactor(start.file(), start.text(), activity, work, worked -> SwingUtilities.invokeLater(() -> {
             var result = result(worked, nothing);
             if ((result != null) && start.current()) {
@@ -487,15 +489,28 @@ final class RefactorActions {
     }
 
     /**
-     * Makes the changes, unless a file changed since they were worked out or cannot be changed, which is said instead
-     * and changes nothing.
+     * Puts written code in, and the caret where the user goes on from.
      */
-    private void apply(Refactoring refactoring) {
+    void insert(Generated generated) {
+        if (!apply(generated.refactoring())) {
+            return;
+        }
+        var tab = frame.openFile(generated.file());
+        if (tab != null) {
+            tab.editor().showPosition(generated.caret(), false);
+        }
+    }
+
+    /**
+     * Makes the changes, unless a file changed since they were worked out or cannot be changed, which is said instead
+     * and changes nothing. Returns whether they were made.
+     */
+    private boolean apply(Refactoring refactoring) {
         for (var change : refactoring.changes()) {
             var problem = cannotChange(change);
             if (problem != null) {
                 frame.showMessage(refactoring.title() + ": " + problem + ", so nothing was changed; try again");
-                return;
+                return false;
             }
         }
         var failed = new ArrayList<String>();
@@ -508,10 +523,11 @@ final class RefactorActions {
         }
         if (!failed.isEmpty()) {
             frame.showMessage(refactoring.title() + ": could not change " + String.join(", ", failed));
-            return;
+            return false;
         }
         var count = refactoring.fileCount();
         frame.showMessage(refactoring.title() + ((count == 1) ? " (1 file)" : " (" + count + " files)"));
+        return true;
     }
 
     /**
@@ -521,6 +537,9 @@ final class RefactorActions {
         var name = change.file().getFileName();
         if ((change.movedTo() != null) && Files.exists(change.movedTo())) {
             return change.movedTo().getFileName() + " exists";
+        }
+        if (change.created()) {
+            return Files.exists(change.file()) ? name + " exists" : null;
         }
         var tab = frame.openTab(change.file());
         if (tab != null) {
@@ -541,6 +560,10 @@ final class RefactorActions {
     }
 
     private void make(Refactoring.FileChange change) throws IOException {
+        if (change.created()) {
+            Files.writeString(change.file(), change.after(), StandardOpenOption.CREATE_NEW);
+            return;
+        }
         var changes = new ArrayList<Document.Change>();
         for (var edit : change.edits()) {
             changes.add(new Document.Change(edit.start(), edit.end(), edit.text()));

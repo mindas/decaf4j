@@ -7,8 +7,11 @@ import decaf4j.analysis.DataFlow;
 import decaf4j.analysis.Declaration;
 import decaf4j.analysis.Documentation;
 import decaf4j.analysis.FileAnalysis;
+import decaf4j.analysis.Generate;
+import decaf4j.analysis.Generated;
 import decaf4j.analysis.ImportNeeds;
 import decaf4j.analysis.Inspection;
+import decaf4j.analysis.JavaAnalyzer;
 import decaf4j.analysis.JavaSetup;
 import decaf4j.analysis.ParameterInfo;
 import decaf4j.buildtools.BuildTool;
@@ -272,6 +275,7 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
     private final ProjectWatcher watcher = new ProjectWatcher(this::projectChanged);
     private final JavaController java = new JavaController(project.index(), build::libraries, CacheFolder.of("java-signatures"));
     private final RefactorActions refactorActions = new RefactorActions(this, java);
+    private final GenerateActions generateActions = new GenerateActions(this, java, refactorActions);
 
     /**
      * Analyses the file in the editor once typing pauses.
@@ -1461,6 +1465,10 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
             var fixesError = unresolvedClass(tab, here) != null;
             var offers = fixesError;
             for (var problem : here) {
+                if (isMissing(problem) || isUnimplemented(problem)) {
+                    offers = true;
+                    fixesError = true;
+                }
                 if (!problem.fixes().isEmpty() || (problem.inspection() != null)) {
                     offers = true;
                     fixesError = fixesError || (problem.error() && !problem.fixes().isEmpty());
@@ -2178,6 +2186,13 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
     }
 
     /**
+     * Generate, Override Methods and Implement Methods, for tests.
+     */
+    GenerateActions generateActions() {
+        return generateActions;
+    }
+
+    /**
      * Finds where the declaration named at the caret is used, as javac resolves names, into the search panel.
      */
     void findUsages() {
@@ -2540,11 +2555,55 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         var version = tab.document().version();
         var unresolved = unresolvedClass(tab, here);
         if (unresolved == null) {
-            showContextActions(tab, version, here, List.of());
+            withCreations(tab, here, created -> showContextActions(tab, version, here, List.of(), created));
             return;
         }
-        Consumer<List<String>> found = classes -> SwingUtilities.invokeLater(() -> showContextActions(tab, version, here, classes));
+        Consumer<List<String>> found = classes -> SwingUtilities.invokeLater(() -> {
+            withCreations(tab, here, created -> showContextActions(tab, version, here, classes, created));
+        });
         java.importCandidates(tab.path(), tab.document().text(), unresolved, found);
+    }
+
+    /**
+     * Has javac work out what could be created for the name of the first problem that is one it could not resolve, when
+     * there is one, and hands it on, on the event dispatch thread.
+     */
+    private void withCreations(EditorTab tab, List<FileAnalysis.Problem> here, Consumer<List<Generated>> done) {
+        var missing = here.stream().filter(IdeFrame::isMissing).findFirst().orElse(null);
+        if (missing == null) {
+            done.accept(List.of());
+            return;
+        }
+        var text = tab.document().text();
+        var unsaved = unsaved(tab);
+        // A call's problem may start at what it is called on; the name is where the caret is, when it is in the problem.
+        var caret = tab.editor().caret();
+        var at = missing.covers(caret) ? caret : missing.start();
+        java.insight(
+            JavaController.Insight.CREATIONS,
+            tab.path(),
+            text,
+            (analyzer, _) -> {
+                var found = analyzer.creations(tab.path(), text, at, unsaved, () -> false);
+                return found.isEmpty() ? analyzer.creations(tab.path(), text, missing.start(), unsaved, () -> false) : found;
+            },
+            found -> SwingUtilities.invokeLater(() -> done.accept((found == null) ? List.of() : found))
+        );
+    }
+
+    /**
+     * Whether a problem is that something the code names is not there, or does not take what it is given.
+     */
+    private static boolean isMissing(FileAnalysis.Problem problem) {
+        var code = (problem.code() == null) ? "" : problem.code();
+        return problem.error() && (code.startsWith("compiler.err.cant.resolve") || code.startsWith("compiler.err.cant.apply"));
+    }
+
+    /**
+     * Whether a problem is that a class lacks methods it must implement.
+     */
+    private static boolean isUnimplemented(FileAnalysis.Problem problem) {
+        return problem.error() && JavaAnalyzer.UNIMPLEMENTED.equals(problem.code());
     }
 
     /**
@@ -2583,7 +2642,11 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         return null;
     }
 
-    private void showContextActions(EditorTab tab, int version, List<FileAnalysis.Problem> here, List<String> imports) {
+    private void showContextActions(EditorTab tab,
+                                    int version,
+                                    List<FileAnalysis.Problem> here,
+                                    List<String> imports,
+                                    List<Generated> created) {
         if ((tabs.indexOfComponent(tab) < 0) || (tab.document().version() != version)) {
             return;
         }
@@ -2591,8 +2654,15 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         for (var qualified : imports) {
             menu.add(contextAction("Import class " + qualified, Icons.QUICK_FIX, () -> importClass(tab, version, qualified)));
         }
+        for (var each : created) {
+            menu.add(contextAction(each.title(), Icons.QUICK_FIX, () -> refactorActions.insert(each)));
+        }
         var inspections = new LinkedHashSet<Inspection>();
         for (var problem : here) {
+            if (isUnimplemented(problem)) {
+                Runnable implement = () -> generateActions.implement(tab, problem.end());
+                menu.add(contextAction("Implement methods", Icons.QUICK_FIX, implement));
+            }
             for (var fix : problem.fixes()) {
                 var icon = problem.error() ? Icons.QUICK_FIX : Icons.INTENTION;
                 menu.add(contextAction(fix.title(), icon, () -> applyFix(tab, version, fix)));
@@ -3594,6 +3664,10 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         navigate.add(item(IdeAction.FORWARD, navigation::forward));
         var code = new JMenu("Code");
         code.add(item(IdeAction.SHOW_CONTEXT_ACTIONS, () -> withTab(tab -> showContextActions(tab.editor()))));
+        code.addSeparator();
+        code.add(item(IdeAction.GENERATE, generateActions::choose));
+        code.add(item(IdeAction.OVERRIDE_METHODS, () -> generateActions.generate(Generate.Kind.OVERRIDE)));
+        code.add(item(IdeAction.IMPLEMENT_METHODS, () -> generateActions.generate(Generate.Kind.IMPLEMENT)));
         code.addSeparator();
         code.add(item(IdeAction.REFORMAT_CODE, () -> withTab(this::reformatCode)));
         code.add(item(IdeAction.OPTIMIZE_IMPORTS, () -> withTab(this::optimizeImports)));

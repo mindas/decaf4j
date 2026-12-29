@@ -66,6 +66,17 @@ name. **Parameter Info** (Ctrl+P) shows what a call takes, as typing its argumen
 what shows by itself. Library classes have documentation when their sources were imported with them, and the JDK's when
 the JDK has its `src.zip`.
 
+### Writing and editing code
+
+- **Generate** (Alt+Insert; Cmd+N on macOS) writes a constructor, getters and setters, `equals()` and `hashCode()`, or
+  `toString()` for the fields you choose. **Override Methods** (Ctrl+O) and **Implement Methods** (Ctrl+I) list what the
+  class inherits; type a few letters and press Enter.
+- **Alt+Enter** on a name that doesn't exist yet creates it: a method, constructor, local variable, field, constant, or a
+  class in a new file. On a class that lacks methods it implements them.
+
+These keys are IntelliJ IDEA's Windows and Linux ones; Settings › Keymap shows yours.
+
+
 ### Local history
 
 decaf4j keeps what each file of a project was before it changed, whether you saved it, another program or an agent wrote

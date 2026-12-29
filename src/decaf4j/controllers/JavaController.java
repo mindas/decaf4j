@@ -89,7 +89,8 @@ public final class JavaController {
      */
     public enum Insight {
         PARAMETERS,
-        DOCUMENTATION
+        DOCUMENTATION,
+        CREATIONS
     }
 
     /**
@@ -517,6 +518,13 @@ public final class JavaController {
                 request.run();
             }
         }
+    }
+
+    /**
+     * The sources of the libraries' and the JDK's classes, for the parameters' names their class files lack.
+     */
+    public SourceLookup librarySources() {
+        return this::librarySource;
     }
 
     /**

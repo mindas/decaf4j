@@ -37,12 +37,24 @@ public value record Refactoring(String title, List<FileChange> changes, List<Str
 
     /**
      * One file's changes: {@code edits} to {@code before}, which do not overlap, and the path it moves to, or null when
-     * it stays.
+     * it stays; {@code created} when the file is a new one, whose {@code before} is empty.
      */
-    public value record FileChange(Path file, String before, List<FileAnalysis.Edit> edits, Path movedTo) {
+    public value record FileChange(Path file, String before, List<FileAnalysis.Edit> edits, Path movedTo, boolean created) {
 
         public FileChange {
             edits = List.copyOf(edits);
+        }
+
+        public FileChange(Path file, String before, List<FileAnalysis.Edit> edits, Path movedTo) {
+            this(file, before, edits, movedTo, false);
+        }
+
+        /**
+         * A new file with a text.
+         */
+        static FileChange creating(Path file, String text) {
+            var start = new Pos(0, 0);
+            return new FileChange(file, "", List.of(new FileAnalysis.Edit(start, start, text)), null, true);
         }
 
         /**

@@ -93,6 +93,11 @@ public final class JavaAnalyzer implements AutoCloseable {
      */
     private static final String NEWEST = Integer.toString(Runtime.version().feature());
 
+    /**
+     * javac's code for a class that lacks methods it must implement.
+     */
+    public static final String UNIMPLEMENTED = "compiler.err.does.not.override.abstract";
+
     private final JavaSetup setup;
     private final JavaCompiler compiler;
     private final StandardJavaFileManager standard;
@@ -177,6 +182,12 @@ public final class JavaAnalyzer implements AutoCloseable {
                 end = start;
             }
             start = nameAfterDot(text, start, diagnostic.getPosition(), end);
+            if (UNIMPLEMENTED.equals(diagnostic.getCode())) {
+                if (text.charAt((int) start) == '{') {
+                    start = creationStart(text, (int) start);
+                }
+                end = headerEnd(text, start, end);
+            }
             var inspection = error ? null : Inspection.ofWarning(diagnostic.getCode());
             if ((inspection != null) && !inspections.contains(inspection)) {
                 continue;
@@ -196,6 +207,40 @@ public final class JavaAnalyzer implements AutoCloseable {
             }
         }
         return new FileAnalysis(problems, references, context.members(unit), RunPoints.of(context, unit));
+    }
+
+    /**
+     * Where the {@code new} that makes an anonymous class starts, from the brace of its body, where javac says the class is.
+     */
+    private static int creationStart(String text, int brace) {
+        var at = brace - 1;
+        while ((at > 0) && Character.isWhitespace(text.charAt(at))) {
+            at--;
+        }
+        var depth = 0;
+        for (; at > 0; at--) {
+            var c = text.charAt(at);
+            if (c == ')') {
+                depth++;
+            } else if ((c == '(') && (--depth == 0)) {
+                break;
+            }
+        }
+        var start = text.lastIndexOf("new", at);
+        return (start < 0) ? brace : start;
+    }
+
+    /**
+     * Where a class's declaration ends, before its brace: javac gives a class that lacks methods as a whole, body and
+     * all.
+     */
+    private static long headerEnd(String text, long start, long end) {
+        var brace = text.indexOf('{', (int) start);
+        var stop = ((brace > start) && (brace < end)) ? brace : end;
+        while ((stop > start + 1) && Character.isWhitespace(text.charAt((int) stop - 1))) {
+            stop--;
+        }
+        return stop;
     }
 
     /**
@@ -640,7 +685,7 @@ public final class JavaAnalyzer implements AutoCloseable {
         return (element == null) ? null : documenter.document(element);
     }
 
-    private SourceDocs sourceDocs(Context context, Map<Path, String> unsaved, SourceLookup libraries) {
+    SourceDocs sourceDocs(Context context, Map<Path, String> unsaved, SourceLookup libraries) {
         var open = new HashMap<String, String>();
         unsaved.forEach((path, content) -> open.put(path.toAbsolutePath().normalize().toString(), content));
         return new SourceDocs(context, open, libraries, (name, content) -> {
@@ -879,6 +924,41 @@ public final class JavaAnalyzer implements AutoCloseable {
                                      Map<Path, String> unsaved,
                                      BooleanSupplier cancelled) throws IOException {
         return new ExtractMethod(this, file, text, unsaved, cancelled).extract(start, end, name);
+    }
+
+    /**
+     * What {@link Generate} can write at {@code pos}, for its dialog; throws {@link IllegalArgumentException}, saying why,
+     * when it can write nothing there. {@code libraries} give library methods' parameters their names.
+     */
+    public Generate.Proposal generateProposal(Path file,
+                                              String text,
+                                              Generate.Kind kind,
+                                              Pos pos,
+                                              Map<Path, String> unsaved,
+                                              SourceLookup libraries) throws IOException {
+        return new Generate(this, file, text, unsaved, libraries, () -> false).propose(kind, pos);
+    }
+
+    /**
+     * Writes the members {@code chosen}, by the ids their {@link Generate.Choice}s have, into the class at {@code pos}.
+     */
+    public Generated generate(Path file,
+                              String text,
+                              Generate.Kind kind,
+                              Pos pos,
+                              List<String> chosen,
+                              Map<Path, String> unsaved,
+                              SourceLookup libraries,
+                              BooleanSupplier cancelled) throws IOException {
+        return new Generate(this, file, text, unsaved, libraries, cancelled).generate(kind, pos, chosen);
+    }
+
+    /**
+     * What could be created for the name at {@code pos}, which javac could not resolve (see {@link Create}).
+     */
+    public List<Generated> creations(Path file, String text, Pos pos, Map<Path, String> unsaved, BooleanSupplier cancelled)
+        throws IOException {
+        return new Create(this, file, text, unsaved, cancelled).creations(pos);
     }
 
     /**
