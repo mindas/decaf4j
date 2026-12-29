@@ -52,7 +52,7 @@ public final class Brackets {
         if ((line < 0) || (line >= document.lineCount())) {
             return null;
         }
-        var columns = bracketColumns(highlighter, document, line);
+        var columns = columns(highlighter, document, line);
         for (var column : new int[] {caret.column(), caret.column() - 1}) {
             if (contains(columns, column)) {
                 return match(highlighter, document, new Pos(line, column));
@@ -72,7 +72,7 @@ public final class Brackets {
         var end = Math.min(document.lineCount() - 1, bracket.line() + MAX_LINES);
         for (var line = bracket.line(); (line >= limit) && (line <= end); line += step) {
             var text = document.line(line);
-            var columns = bracketColumns(highlighter, document, line);
+            var columns = columns(highlighter, document, line);
             for (var i = 0; i < columns.length; i++) {
                 var column = columns[opening ? i : (columns.length - 1 - i)];
                 var before = (line == bracket.line()) && ((column - bracket.column()) * step <= 0);
@@ -97,7 +97,7 @@ public final class Brackets {
     /**
      * The columns of a line's brackets that are code, in order.
      */
-    private static int[] bracketColumns(Highlighter highlighter, Document document, int line) {
+    static int[] columns(Highlighter highlighter, Document document, int line) {
         var text = document.line(line);
         var found = new int[8];
         var count = 0;
@@ -127,6 +127,10 @@ public final class Brackets {
         var room = (index < found.length) ? found : Arrays.copyOf(found, found.length * 2);
         room[index] = column;
         return room;
+    }
+
+    static boolean isOpening(char c) {
+        return OPENING.indexOf(c) >= 0;
     }
 
     private static boolean isBracket(char c) {

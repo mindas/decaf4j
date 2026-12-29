@@ -26,6 +26,13 @@ public final class Document {
      */
     public interface Listener {
         void linesChanged(int firstLine, int removedLines, int insertedLines);
+
+        /**
+         * Told, before {@link #linesChanged}, exactly what was replaced: the text from {@code start} to {@code end}, by text
+         * that now ends at {@code newEnd}.
+         */
+        default void replaced(Pos start, Pos end, Pos newEnd) {
+        }
     }
 
     /**
@@ -52,9 +59,22 @@ public final class Document {
      * An undoable edit. Deliberately not a value record: {@link #isModified} asks whether the edit on top of the undo
      * stack is the very one that was there at the last save, and two identical edits are still different edits.
      * {@code parts}, when not null, are the replacements of a {@link #replaceAll}, in the order they were made, and the
-     * edit's own range is unused.
+     * edit's own range is unused. {@code before} and {@code after} are the carets around an edit made at several, else
+     * null.
      */
-    private record Edit(Pos start, String removed, String inserted, Pos caretBefore, Pos caretAfter, long time, List<Edit> parts) {
+    private record Edit(Pos start,
+                        String removed,
+                        String inserted,
+                        Pos caretBefore,
+                        Pos caretAfter,
+                        long time,
+                        List<Edit> parts,
+                        List<Selection> before,
+                        List<Selection> after) {
+
+        Edit(Pos start, String removed, String inserted, Pos caretBefore, Pos caretAfter, long time, List<Edit> parts) {
+            this(start, removed, inserted, caretBefore, caretAfter, time, parts, null, null);
+        }
     }
 
     private static final int MAX_UNDO = 1000;
@@ -70,6 +90,11 @@ public final class Document {
     private final Deque<Edit> redoStack = new ArrayDeque<>();
     private int version;
     private Edit savedEdit;
+
+    /**
+     * The carets to put back after the last undo or redo, when its edit was made at several; else null.
+     */
+    private List<Selection> restored;
 
     private Document(List<String> lines, String lineSeparator, Charset charset, boolean byteOrderMark) {
         this.lines = lines;
@@ -259,6 +284,90 @@ public final class Document {
     }
 
     /**
+     * Makes a change at each of several carets as one step that undo takes back, and returns where the carets are after it:
+     * each after its change's new text, with nothing selected. {@code changes} has one change for each of {@code carets}, or
+     * null for a caret that changes nothing; those that overlap are left out but for the first. {@code typed} when it is a
+     * character typed, which becomes one step with those typed just before.
+     */
+    public List<Selection> replaceEach(List<Selection> carets, List<Change> changes, boolean typed) {
+        var made = new ArrayList<Change>();
+        for (var change : changes) {
+            if (change != null) {
+                made.add(new Change(change.start(), change.end(), change.text().replace("\r\n", "\n").replace('\r', '\n')));
+            }
+        }
+        made.sort((a, b) -> compare(a.start(), b.start()));
+        for (var i = made.size() - 1; i > 0; i--) {
+            var overlaps = compare(made.get(i).start(), made.get(i - 1).end()) < 0;
+            if (overlaps || made.get(i).equals(made.get(i - 1))) {
+                made.remove(i);
+            }
+        }
+        var after = new ArrayList<Selection>();
+        for (var i = 0; i < carets.size(); i++) {
+            var change = changes.get(i);
+            // Where a change starts, moved by those before it, and past its own text.
+            var before = made.stream().filter(each -> (change == null) || (compare(each.start(), change.start()) < 0)).toList();
+            if (change == null) {
+                after.add(new Selection(movedBy(before, carets.get(i).anchor()), movedBy(before, carets.get(i).caret())));
+            } else {
+                var text = change.text().replace("\r\n", "\n").replace('\r', '\n');
+                after.add(Selection.at(endOf(movedBy(before, change.start()), text)));
+            }
+        }
+        if (made.isEmpty()) {
+            return after;
+        }
+        var now = System.currentTimeMillis();
+        var parts = new ArrayList<Edit>();
+        for (var change : made.reversed()) {
+            var removed = text(change.start(), change.end());
+            var newEnd = apply(change.start(), change.end(), change.text());
+            parts.add(new Edit(change.start(), removed, change.text(), null, newEnd, now, null));
+        }
+        var last = undoStack.peek();
+        var before = List.copyOf(carets);
+        var goesOn = typed &&
+            (last != null) &&
+            (last != savedEdit) &&
+            (last.after() != null) &&
+            last.after().equals(before) &&
+            ((now - last.time()) < MERGE_WINDOW_MS);
+        if (goesOn) {
+            undoStack.pop();
+            parts.addAll(0, last.parts());
+            before = last.before();
+        }
+        // A step typing may go on from says so by the carets it left, which another kind of edit leaves out of its time.
+        var time = typed ? now : 0;
+        undoStack.push(
+            new Edit(
+                before.getFirst().caret(),
+                "",
+                "",
+                before.getFirst().caret(),
+                after.getFirst().caret(),
+                time,
+                List.copyOf(parts),
+                before,
+                List.copyOf(after)
+            )
+        );
+        if (undoStack.size() > MAX_UNDO) {
+            undoStack.removeLast();
+        }
+        redoStack.clear();
+        return after;
+    }
+
+    /**
+     * The carets to put back after the last {@link #undo} or {@link #redo}, when its change was made at several; else null.
+     */
+    public List<Selection> restored() {
+        return restored;
+    }
+
+    /**
      * Undoes the last change and returns where the caret was before it, or null when there is nothing to undo.
      */
     public Pos undo() {
@@ -274,6 +383,7 @@ public final class Document {
             apply(edit.start(), endOf(edit.start(), edit.inserted()), edit.removed());
         }
         redoStack.push(edit);
+        restored = edit.before();
         return edit.caretBefore();
     }
 
@@ -293,6 +403,7 @@ public final class Document {
             apply(edit.start(), endOf(edit.start(), edit.removed()), edit.inserted());
         }
         undoStack.push(edit);
+        restored = edit.after();
         return edit.caretAfter();
     }
 
@@ -406,14 +517,16 @@ public final class Document {
         lines.subList(start.line(), end.line() + 1).clear();
         lines.addAll(start.line(), replacement);
         version++;
+        var lastPart = parts[parts.length - 1];
+        var column = (parts.length == 1) ? start.column() + lastPart.length() : lastPart.length();
+        var newEnd = new Pos(start.line() + parts.length - 1, column);
+        for (var listener : listeners) {
+            listener.replaced(start, end, newEnd);
+        }
         for (var listener : listeners) {
             listener.linesChanged(start.line(), removedLines, parts.length);
         }
-        var lastPart = parts[parts.length - 1];
-        if (parts.length == 1) {
-            return new Pos(start.line(), start.column() + lastPart.length());
-        }
-        return new Pos(start.line() + parts.length - 1, lastPart.length());
+        return newEnd;
     }
 
     /**

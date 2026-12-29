@@ -26,6 +26,7 @@ enum DefaultKeymap {
     XWIN("XWin", WINDOWS, Map.ofEntries(
         change(IdeAction.RUN_TO_CURSOR, "alt shift 9"),
         change(IdeAction.ATTACH_DEBUGGER, "ctrl alt 5"),
+        change(IdeAction.SURROUND_WITH, "ctrl alt shift B", "ctrl alt T"),
         change(IdeAction.TERMINAL_COPY, "ctrl shift C", "ctrl C", "ctrl INSERT"),
         change(IdeAction.TERMINAL_PASTE, "ctrl shift V", "ctrl V", "shift INSERT")
     )),
@@ -36,6 +37,8 @@ enum DefaultKeymap {
         change(IdeAction.EVALUATE, "alt shift 8"),
         change(IdeAction.FIND, "ctrl F", "alt shift 3"),
         change(IdeAction.FIND_USAGES, "alt shift 7"),
+        change(IdeAction.MOVE_LINE_UP),
+        change(IdeAction.MOVE_LINE_DOWN),
         change(IdeAction.NEXT_RESULT, "alt shift DOWN"),
         change(IdeAction.PREVIOUS_RESULT, "alt shift UP")
     )),
@@ -98,6 +101,14 @@ enum DefaultKeymap {
         change(IdeAction.LINE_END, "meta RIGHT", "ctrl E", "END"),
         change(IdeAction.LINE_END_SELECTING, "meta shift RIGHT", "shift END"),
         change(IdeAction.UNDO, "meta Z"),
+        change(IdeAction.START_NEW_LINE, "shift ENTER"),
+        change(IdeAction.DELETE_LINE, "meta BACK_SPACE"),
+        change(IdeAction.JOIN_LINES, "ctrl shift J"),
+        change(IdeAction.EXTEND_SELECTION, "alt UP"),
+        change(IdeAction.SHRINK_SELECTION, "alt DOWN"),
+        change(IdeAction.SELECT_NEXT_OCCURRENCE, "ctrl G"),
+        change(IdeAction.UNSELECT_OCCURRENCE, "ctrl shift G"),
+        change(IdeAction.SELECT_ALL_OCCURRENCES, "ctrl meta G"),
         change(IdeAction.MATCHING_BRACKET, "ctrl M"),
         change(IdeAction.COMPLETE, "ctrl SPACE"),
         change(IdeAction.QUICK_DOCUMENTATION, "F1", "ctrl J"),

@@ -73,6 +73,13 @@ the JDK has its `src.zip`.
   class inherits; type a few letters and press Enter.
 - **Alt+Enter** on a name that doesn't exist yet creates it: a method, constructor, local variable, field, constant, or a
   class in a new file. On a class that lacks methods it implements them.
+- **Live templates**: type an abbreviation such as `sout`, `fori`, `iter` or `ifn` and press Tab, then Tab again to go
+  through what there is to fill in. Ctrl+J lists them. **Surround With** (Ctrl+Alt+T) puts the selection in an `if`, a
+  `try` and so on. The templates can't be changed yet.
+- **Several carets**: Alt+J adds the next place the selection is at, Ctrl+Alt+Shift+J all of them, Alt+Shift+click one
+  anywhere, and a drag with Ctrl+Alt+Shift selects columns. Escape leaves one.
+- **Lines**: Ctrl+D duplicates, Ctrl+Y deletes, Ctrl+Shift+J joins, and Ctrl+Shift+Up and Down move a statement or a
+  method. Ctrl+W extends the selection step by step, and Ctrl+Shift+W shrinks it.
 
 These keys are IntelliJ IDEA's Windows and Linux ones; Settings › Keymap shows yours.
 

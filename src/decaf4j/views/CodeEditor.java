@@ -8,7 +8,9 @@ import decaf4j.analysis.ParameterInfo;
 import decaf4j.models.Document;
 import decaf4j.models.Folds;
 import decaf4j.models.LineComments;
+import decaf4j.models.LiveTemplate;
 import decaf4j.models.Pos;
+import decaf4j.models.Selection;
 import decaf4j.syntax.Brackets;
 import decaf4j.syntax.Highlighter;
 import decaf4j.syntax.Language;
@@ -46,6 +48,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.IntFunction;
 import javax.swing.AbstractAction;
 import javax.swing.Icon;
@@ -220,6 +223,34 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
     private Pos caret = new Pos(0, 0);
     private Pos anchor = caret;
     private double preferredVisualColumn = -1;
+
+    /**
+     * A caret besides the first, and the column it keeps to as it goes up and down, or -1.
+     */
+    private value record Extra(Selection selection, double preferred) {
+    }
+
+    /**
+     * The carets besides {@link #caret}, which is the one scrolled to and completed at; most commands act at all.
+     */
+    private List<Extra> extras = List.of();
+
+    /**
+     * Whether a command is being run at one caret after another, so that moving it is not yet shown.
+     */
+    private boolean stepping;
+
+    /**
+     * Whether the mouse, held down, drags a caret that was added, or makes a selection of columns from {@link #columnFrom}.
+     */
+    private boolean addingCaret;
+    private Point columnFrom;
+    private final CaretCommands commands;
+
+    /**
+     * The live template being filled in, or null.
+     */
+    private TemplateSession template;
     private boolean caretOn = true;
     private int maxVisualColumns;
     private Dimension lastPreferredSize;
@@ -282,6 +313,7 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
         }
         // Added as a listener before the editor, so the folds have followed an edit before the editor asks about rows.
         folds = new Folds(document, TAB_SIZE, highlighter.language() == Language.JAVA);
+        commands = new CaretCommands(this, highlighter);
         lastPreferredSize = getPreferredSize();
         setOpaque(true);
         setFocusable(true);
@@ -310,6 +342,7 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
      */
     void detach() {
         document.removeListener(this);
+        endTemplate();
         highlighter.detach();
         caretTimer.stop();
         flashTimer.stop();
@@ -1004,6 +1037,10 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
         if ((item == null) || !editable) {
             return;
         }
+        if (!extras.isEmpty()) {
+            completeEach(item, caret.column() - start.column());
+            return;
+        }
         var end = caret;
         if (item.importText() != null) {
             var at = new Pos(Math.min(importLine, document.lineCount()), 0);
@@ -1028,6 +1065,25 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
         completedParenthesis = inside ? new Pos(start.line(), start.column() + insert.length() - 2) : null;
         if (inside && CodeStyles.insight().parametersAsTyped()) {
             host.parameterInfo(this, false);
+        }
+    }
+
+    /**
+     * Puts a completion in at every caret, in place of the {@code typed} characters before each.
+     */
+    private void completeEach(CompletionPopup.Item item, int typed) {
+        var insert = item.completion().insert();
+        var back = insert.length() - item.completion().caret();
+        editEach(each -> {
+            var from = new Pos(each.caret().line(), Math.max(0, each.caret().column() - typed));
+            return new Document.Change(from, each.caret(), insert);
+        }, false);
+        if (back > 0) {
+            var inside = selections().stream()
+                .map(Selection::caret)
+                .map(each -> Selection.at(new Pos(each.line(), each.column() - back)))
+                .toList();
+            setSelections(inside);
         }
     }
 
@@ -1261,6 +1317,9 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
         }
         caret = document.clamp(caret);
         anchor = document.clamp(anchor);
+        if (!extras.isEmpty()) {
+            extras = extras.stream().map(this::clamped).toList();
+        }
         link = null;
         bracketsStale = true;
         shiftSquiggles(firstLine, removedLines, insertedLines);
@@ -1306,9 +1365,8 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
         g.setFont(getFont());
         var firstRow = Math.max(0, clip.y / lineHeight);
         var lastRow = Math.min(folds.rowCount() - 1, (clip.y + clip.height) / lineHeight);
-        var selectionStart = selectionStart();
-        var selectionEnd = selectionEnd();
-        var hasSelection = hasSelection();
+        var selections = selections();
+        var hasSelection = selections.stream().anyMatch(each -> !each.isEmpty());
         var match = brackets();
         var line = folds.lineAtRow(firstRow);
         for (var row = firstRow; (row <= lastRow) && (line < document.lineCount()); row++, line = folds.nextShown(line)) {
@@ -1324,7 +1382,7 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
             } else if (background != null) {
                 g.setColor(background);
                 g.fillRect(clip.x, top, clip.width, lineHeight);
-            } else if ((line == caret.line()) && !hasSelection && editable) {
+            } else if (editable && !hasSelection && hasCaretOn(selections, line)) {
                 g.setColor(Theme.color(Key.CURRENT_LINE));
                 g.fillRect(clip.x, top, clip.width, lineHeight);
             }
@@ -1333,8 +1391,10 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
             }
             paintFound(g, line, text, top);
             paintBrackets(g, match, line, text, top);
-            if (hasSelection && (line >= selectionStart.line()) && (line <= selectionEnd.line())) {
-                paintSelection(g, line, text, top, selectionStart, selectionEnd);
+            for (var each : selections) {
+                if (hasSelection && !each.isEmpty() && (line >= each.start().line()) && (line <= each.end().line())) {
+                    paintSelection(g, line, text, top, each.start(), each.end());
+                }
             }
             if (folds.isFoldedImports(line)) {
                 // The line's text is drawn whole, and cut off where the box follows.
@@ -1366,8 +1426,19 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
         }
         if (caretOn && hasFocus() && editable) {
             g.setColor(Theme.color(Key.CARET));
-            g.fillRect(Math.round(xFor(caret)), topOf(caret.line()), 2, lineHeight);
+            for (var each : selections) {
+                g.fillRect(Math.round(xFor(each.caret())), topOf(each.caret().line()), 2, lineHeight);
+            }
         }
+    }
+
+    private static boolean hasCaretOn(List<Selection> selections, int line) {
+        for (var each : selections) {
+            if (each.caret().line() == line) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -1567,6 +1638,10 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
         var marker = highlighter.language().lineComment();
         if (marker == null) {
             host.showMessage(highlighter.language().name() + " has no line comments");
+            return;
+        }
+        if (!extras.isEmpty()) {
+            commands.toggleLineComments(marker);
             return;
         }
         var hadSelection = hasSelection();
@@ -1819,7 +1894,212 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
         ));
     }
 
+    /**
+     * Moves the caret, and takes the others away; while a command is run at one caret after another, only the one it is run
+     * at.
+     */
     private void moveCaret(Pos pos, boolean select, boolean resetPreferredColumn) {
+        if (stepping) {
+            caret = document.clamp(pos);
+            if (!select) {
+                anchor = caret;
+            }
+            if (resetPreferredColumn) {
+                preferredVisualColumn = -1;
+            }
+            return;
+        }
+        extras = List.of();
+        placeCaret(pos, select, resetPreferredColumn);
+    }
+
+    private Extra clamped(Extra extra) {
+        var selection = extra.selection();
+        return new Extra(new Selection(document.clamp(selection.anchor()), document.clamp(selection.caret())), extra.preferred());
+    }
+
+    private Selection selection() {
+        return new Selection(anchor, caret);
+    }
+
+    /**
+     * Every caret with what it selects, the first the one scrolled to and completed at.
+     */
+    List<Selection> selections() {
+        if (extras.isEmpty()) {
+            return List.of(selection());
+        }
+        var all = new ArrayList<Selection>();
+        all.add(selection());
+        extras.forEach(extra -> all.add(extra.selection()));
+        return all;
+    }
+
+    /**
+     * Puts carets where the selections are, scrolling to the first; those that meet become one.
+     */
+    void setSelections(List<Selection> selections) {
+        put(selections.stream().map(each -> new Extra(each, -1)).toList());
+    }
+
+    private void put(List<Extra> carets) {
+        var kept = new ArrayList<Extra>();
+        for (var each : carets) {
+            kept.add(clamped(each));
+        }
+        meet(kept);
+        var first = kept.getFirst();
+        extras = List.copyOf(kept.subList(1, kept.size()));
+        for (var extra : extras) {
+            folds.reveal(extra.selection().caret().line());
+        }
+        anchor = first.selection().anchor();
+        placeCaret(first.selection().caret(), true, false);
+        preferredVisualColumn = first.preferred();
+    }
+
+    /**
+     * Makes carets at one place, or whose selections overlap, one, where the earlier in the list is.
+     */
+    private static void meet(List<Extra> carets) {
+        if (carets.size() < 2) {
+            return;
+        }
+        var ordered = new ArrayList<>(carets);
+        ordered.sort(Comparator.comparing((Extra each) -> each.selection().start()).thenComparing(each -> each.selection().end()));
+        for (var i = 1; i < ordered.size(); i++) {
+            var before = ordered.get(i - 1);
+            var here = ordered.get(i);
+            var a = before.selection();
+            var b = here.selection();
+            var touches = a.end().equals(b.start()) && (a.isEmpty() || b.isEmpty());
+            if (!b.start().isBefore(a.end()) && !touches) {
+                continue;
+            }
+            var start = Pos.min(a.start(), b.start());
+            var end = Pos.max(a.end(), b.end());
+            var backwards = a.isEmpty() ? b.caret().isBefore(b.anchor()) : a.caret().isBefore(a.anchor());
+            var both = new Extra(backwards ? new Selection(end, start) : new Selection(start, end), before.preferred());
+            var place = Math.min(carets.indexOf(before), carets.indexOf(here));
+            carets.remove(here);
+            carets.remove(before);
+            carets.add(Math.min(place, carets.size()), both);
+            ordered.set(i, both);
+        }
+    }
+
+    /**
+     * Runs a command that moves the caret at every one.
+     */
+    private void eachCaret(Runnable command) {
+        if (extras.isEmpty()) {
+            command.run();
+            return;
+        }
+        var all = new ArrayList<Extra>();
+        all.add(new Extra(selection(), preferredVisualColumn));
+        all.addAll(extras);
+        var moved = new ArrayList<Extra>();
+        stepping = true;
+        try {
+            for (var each : all) {
+                anchor = each.selection().anchor();
+                caret = each.selection().caret();
+                preferredVisualColumn = each.preferred();
+                command.run();
+                moved.add(new Extra(selection(), preferredVisualColumn));
+            }
+        } finally {
+            stepping = false;
+        }
+        put(moved);
+    }
+
+    /**
+     * Makes the change a function gives for each caret, null for none, as one step that undo takes back, and puts each caret
+     * after its new text. {@code typed} when it is a character typed.
+     */
+    private void editEach(Function<Selection, Document.Change> edit, boolean typed) {
+        if (!editable) {
+            return;
+        }
+        if (extras.isEmpty()) {
+            var change = edit.apply(selection());
+            if (change != null) {
+                moveCaret(document.replace(change.start(), change.end(), change.text(), caret), false);
+            }
+            return;
+        }
+        var carets = selections();
+        var changes = new ArrayList<Document.Change>();
+        for (var each : carets) {
+            changes.add(edit.apply(each));
+        }
+        setSelections(document.replaceEach(carets, changes, typed));
+    }
+
+    /**
+     * Says something in the status bar.
+     */
+    void showMessage(String text) {
+        host.showMessage(text);
+    }
+
+    /**
+     * The commands on lines, several carets and code around the caret.
+     */
+    CaretCommands commands() {
+        return commands;
+    }
+
+    /**
+     * Puts a live template in place of some text, and starts filling it in.
+     */
+    void fillIn(Pos from, Pos to, LiveTemplate.Filled filled) {
+        endTemplate();
+        template = TemplateSession.start(this, from, to, filled);
+    }
+
+    private void endTemplate() {
+        if (template != null) {
+            template.stop();
+            template = null;
+        }
+    }
+
+    /**
+     * Hands a key to the live template being filled in: Tab and Enter go to its next place, Shift+Tab to the one before, and
+     * Escape leaves it. Returns whether it took the key.
+     */
+    private boolean templateKey(KeyEvent event) {
+        if (template == null) {
+            return false;
+        }
+        if (!template.holds(caret)) {
+            endTemplate();
+            return false;
+        }
+        var modifiers = event.getModifiersEx();
+        var code = event.getKeyCode();
+        if ((code == KeyEvent.VK_TAB) && (modifiers == InputEvent.SHIFT_DOWN_MASK)) {
+            template.previous();
+            return true;
+        }
+        if ((modifiers == 0) && ((code == KeyEvent.VK_TAB) || (code == KeyEvent.VK_ENTER))) {
+            if (!template.next()) {
+                template = null;
+            }
+            return true;
+        }
+        if ((modifiers == 0) && (code == KeyEvent.VK_ESCAPE)) {
+            endTemplate();
+            setSelections(List.of(Selection.at(caret)));
+            return true;
+        }
+        return false;
+    }
+
+    private void placeCaret(Pos pos, boolean select, boolean resetPreferredColumn) {
         caret = document.clamp(pos);
         bracketsStale = true;
         var unfolded = folds.reveal(caret.line());
@@ -1854,6 +2134,10 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
     }
 
     private void repaintCaret() {
+        if (!extras.isEmpty()) {
+            repaint();
+            return;
+        }
         repaint(Math.round(xFor(caret)) - 1, topOf(caret.line()), 4, lineHeight);
     }
 
@@ -1891,6 +2175,50 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
         var target = folds.lineAtRow(row);
         var column = columnForVisual(shownText(target), preferredVisualColumn);
         moveCaret(new Pos(target, column), select, false);
+    }
+
+    /**
+     * Adds a caret on the row above or below the last one added, at its column.
+     */
+    void cloneCaret(int rows) {
+        var row = folds.rowOf(caret.line()) + rows;
+        if ((row < 0) || (row >= folds.rowCount())) {
+            return;
+        }
+        var visual = (preferredVisualColumn < 0) ? visualColumn(document.line(caret.line()), caret.column()) : preferredVisualColumn;
+        var line = folds.lineAtRow(row);
+        var added = new ArrayList<Extra>();
+        added.add(new Extra(Selection.at(new Pos(line, columnForVisual(shownText(line), visual))), visual));
+        added.add(new Extra(selection(), preferredVisualColumn));
+        added.addAll(extras);
+        put(added);
+    }
+
+    /**
+     * Selects the columns between two points on every line between them, as a drag with Ctrl, Alt and Shift does; lines too
+     * short to reach them only where there is no other.
+     */
+    private void selectColumns(Point from, Point to) {
+        var first = lineAtY(from.y);
+        var last = lineAtY(to.y);
+        var left = Math.max(0, Math.round((from.x - LEFT_PADDING) / advance));
+        var right = Math.max(0, Math.round((to.x - LEFT_PADDING) / advance));
+        var reached = new ArrayList<Selection>();
+        var all = new ArrayList<Selection>();
+        var step = (last < first) ? -1 : 1;
+        for (var row = folds.rowOf(first); ; row += step) {
+            var line = folds.lineAtRow(row);
+            var text = shownText(line);
+            var selection = new Selection(new Pos(line, columnForVisual(text, left)), new Pos(line, columnForVisual(text, right)));
+            all.add(selection);
+            if (visualColumn(text, text.length()) >= Math.min(left, right)) {
+                reached.add(selection);
+            }
+            if (row == folds.rowOf(last)) {
+                break;
+            }
+        }
+        setSelections((reached.isEmpty() ? all : reached).reversed());
     }
 
     private void movePage(int direction, boolean select) {
@@ -1984,79 +2312,110 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
     }
 
     private void replaceSelection(String text) {
-        if (!editable) {
-            return;
-        }
-        moveCaret(document.replace(selectionStart(), selectionEnd(), text, caret), false);
+        editEach(each -> new Document.Change(each.start(), each.end(), text), false);
+    }
+
+    private void type(String text) {
+        editEach(each -> new Document.Change(each.start(), each.end(), text), true);
     }
 
     private void backspace() {
-        if (!editable) {
-            return;
-        }
-        if (hasSelection()) {
-            replaceSelection("");
-            return;
-        }
-        if ((caret.line() == 0) && (caret.column() == 0)) {
-            return;
-        }
-        Pos start;
-        if (caret.column() > 0) {
-            start = new Pos(caret.line(), caret.column() - 1);
-        } else {
-            start = new Pos(caret.line() - 1, document.line(caret.line() - 1).length());
-        }
-        moveCaret(document.replace(start, caret, "", caret), false);
-    }
-
-    private void delete() {
-        if (!editable) {
-            return;
-        }
-        if (hasSelection()) {
-            replaceSelection("");
-            return;
-        }
-        Pos end;
-        if (caret.column() < document.line(caret.line()).length()) {
-            end = new Pos(caret.line(), caret.column() + 1);
-        } else if (caret.line() < document.lineCount() - 1) {
-            end = new Pos(caret.line() + 1, 0);
-        } else {
-            return;
-        }
-        moveCaret(document.replace(caret, end, "", caret), false);
+        editEach(this::before, false);
     }
 
     /**
-     * Breaks the line, keeping its indentation and indenting one more level after an opening bracket.
+     * Takes away what is selected, else the character before the caret; null at the start of the file.
      */
+    private Document.Change before(Selection at) {
+        if (!at.isEmpty()) {
+            return new Document.Change(at.start(), at.end(), "");
+        }
+        var pos = at.caret();
+        if (pos.column() > 0) {
+            return new Document.Change(new Pos(pos.line(), pos.column() - 1), pos, "");
+        }
+        if (pos.line() == 0) {
+            return null;
+        }
+        return new Document.Change(new Pos(pos.line() - 1, document.line(pos.line() - 1).length()), pos, "");
+    }
+
+    private void delete() {
+        editEach(this::after, false);
+    }
+
+    /**
+     * Takes away what is selected, else the character after the caret; null at the end of the file.
+     */
+    private Document.Change after(Selection at) {
+        if (!at.isEmpty()) {
+            return new Document.Change(at.start(), at.end(), "");
+        }
+        var pos = at.caret();
+        if (pos.column() < document.line(pos.line()).length()) {
+            return new Document.Change(pos, new Pos(pos.line(), pos.column() + 1), "");
+        }
+        return (pos.line() < document.lineCount() - 1) ? new Document.Change(pos, new Pos(pos.line() + 1, 0), "") : null;
+    }
+
     private void newline() {
-        var text = document.line(caret.line());
+        editEach(each -> new Document.Change(each.start(), each.end(), lineBreak(each.caret())), false);
+    }
+
+    /**
+     * A line break with the indentation of the line it breaks, one more level after an opening bracket.
+     */
+    private String lineBreak(Pos at) {
+        var text = document.line(at.line());
         var indentEnd = 0;
-        while ((indentEnd < text.length()) && (indentEnd < caret.column()) && Character.isWhitespace(text.charAt(indentEnd))) {
+        while ((indentEnd < text.length()) && (indentEnd < at.column()) && Character.isWhitespace(text.charAt(indentEnd))) {
             indentEnd++;
         }
         var indent = text.substring(0, indentEnd);
-        var before = text.substring(0, Math.min(caret.column(), text.length())).stripTrailing();
+        var before = text.substring(0, Math.min(at.column(), text.length())).stripTrailing();
         var opensBlock = before.endsWith("{") ||
             before.endsWith("(") ||
             before.endsWith("[") ||
             (before.endsWith(":") && highlighter.language().name().equals("Python"));
-        if (opensBlock) {
-            indent += " ".repeat(TAB_SIZE);
+        return "\n" + indent + (opensBlock ? " ".repeat(TAB_SIZE) : "");
+    }
+
+    /**
+     * Starts a line below the caret's, wherever on it the caret is.
+     */
+    private void startNewLine() {
+        eachCaret(() -> moveCaret(new Pos(caret.line(), document.line(caret.line()).length()), false));
+        newline();
+    }
+
+    /**
+     * Starts a line above the caret's, indented as it is.
+     */
+    private void startNewLineBefore() {
+        if (!editable) {
+            return;
         }
-        replaceSelection("\n" + indent);
+        eachCaret(() -> moveCaret(new Pos(caret.line(), 0), false));
+        editEach(each -> {
+            var text = document.line(each.caret().line());
+            var indent = text.substring(0, text.length() - text.stripLeading().length());
+            return new Document.Change(each.caret(), each.caret(), indent + "\n");
+        }, false);
+        eachCaret(() -> moveCaret(new Pos(caret.line() - 1, document.line(caret.line() - 1).length()), false));
     }
 
     private void tab() {
-        if (hasSelection() && (selectionStart().line() != selectionEnd().line())) {
+        if (commands.expandTemplate()) {
+            return;
+        }
+        if (selections().stream().anyMatch(each -> each.start().line() != each.end().line())) {
             indentLines(1);
             return;
         }
-        var visual = visualColumn(document.line(caret.line()), caret.column());
-        replaceSelection(" ".repeat(TAB_SIZE - (visual % TAB_SIZE)));
+        editEach(each -> {
+            var visual = visualColumn(document.line(each.caret().line()), each.caret().column());
+            return new Document.Change(each.start(), each.end(), " ".repeat(TAB_SIZE - (visual % TAB_SIZE)));
+        }, false);
     }
 
     /**
@@ -2064,6 +2423,10 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
      */
     private void indentLines(int direction) {
         if (!editable) {
+            return;
+        }
+        if (!extras.isEmpty()) {
+            commands.indentLines(direction);
             return;
         }
         var hadSelection = hasSelection();
@@ -2091,7 +2454,7 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
         }
     }
 
-    private static String indented(String line, int direction) {
+    static String indented(String line, int direction) {
         if (direction > 0) {
             return " ".repeat(TAB_SIZE) + line;
         }
@@ -2121,6 +2484,19 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
      */
     private void copy(boolean cut) {
         var clipboard = Toolkit.getDefaultToolkit().getSystemClipboard();
+        if (!extras.isEmpty()) {
+            var ordered = new ArrayList<>(selections());
+            ordered.sort(Comparator.comparing(Selection::start));
+            var selected = ordered.stream().filter(each -> !each.isEmpty()).map(each -> document.text(each.start(), each.end())).toList();
+            var lines = ordered.stream().map(each -> document.line(each.caret().line())).toList();
+            clipboard.setContents(new StringSelection(String.join("\n", selected.isEmpty() ? lines : selected)), null);
+            if (cut && selected.isEmpty()) {
+                commands.deleteLines();
+            } else if (cut) {
+                editEach(each -> each.isEmpty() ? null : new Document.Change(each.start(), each.end(), ""), false);
+            }
+            return;
+        }
         if (hasSelection()) {
             clipboard.setContents(new StringSelection(document.text(selectionStart(), selectionEnd())), null);
             if (cut) {
@@ -2151,18 +2527,43 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
     private void paste() {
         try {
             var text = (String) Toolkit.getDefaultToolkit().getSystemClipboard().getData(DataFlavor.stringFlavor);
-            replaceSelection(text);
+            pasteText(text);
         } catch (UnsupportedFlavorException | IOException | IllegalStateException _) {
             Toolkit.getDefaultToolkit().beep();
         }
+    }
+
+    /**
+     * Pastes at every caret: a line each, from the first caret down, when there are as many lines as carets, else all of it.
+     */
+    private void pasteText(String text) {
+        var lines = Document.splitLines(text.endsWith("\n") ? text.substring(0, text.length() - 1) : text);
+        if (extras.isEmpty() || (lines.size() != extras.size() + 1)) {
+            replaceSelection(text);
+            return;
+        }
+        var ordered = new ArrayList<>(selections());
+        ordered.sort(Comparator.comparing(Selection::start));
+        editEach(each -> new Document.Change(each.start(), each.end(), lines.get(ordered.indexOf(each))), false);
     }
 
     private void undo() {
         if (!editable) {
             return;
         }
-        var pos = document.undo();
-        if (pos != null) {
+        restore(document.undo());
+    }
+
+    /**
+     * Puts the caret back where it was, or every caret there was.
+     */
+    private void restore(Pos pos) {
+        if (pos == null) {
+            return;
+        }
+        if (document.restored() != null) {
+            setSelections(document.restored());
+        } else {
             moveCaret(pos, false);
         }
     }
@@ -2171,33 +2572,30 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
         if (!editable) {
             return;
         }
-        var pos = document.redo();
-        if (pos != null) {
-            moveCaret(pos, false);
-        }
+        restore(document.redo());
     }
 
     private void installKeyBindings() {
-        bind(IdeAction.LEFT, () -> moveHorizontal(-1, false));
-        bind(IdeAction.LEFT_SELECTING, () -> moveHorizontal(-1, true));
-        bind(IdeAction.RIGHT, () -> moveHorizontal(1, false));
-        bind(IdeAction.RIGHT_SELECTING, () -> moveHorizontal(1, true));
-        bind(IdeAction.WORD_LEFT, () -> moveWord(-1, false));
-        bind(IdeAction.WORD_LEFT_SELECTING, () -> moveWord(-1, true));
-        bind(IdeAction.WORD_RIGHT, () -> moveWord(1, false));
-        bind(IdeAction.WORD_RIGHT_SELECTING, () -> moveWord(1, true));
-        bind(IdeAction.UP, () -> moveVertical(-1, false));
-        bind(IdeAction.UP_SELECTING, () -> moveVertical(-1, true));
-        bind(IdeAction.DOWN, () -> moveVertical(1, false));
-        bind(IdeAction.DOWN_SELECTING, () -> moveVertical(1, true));
+        bind(IdeAction.LEFT, () -> eachCaret(() -> moveHorizontal(-1, false)));
+        bind(IdeAction.LEFT_SELECTING, () -> eachCaret(() -> moveHorizontal(-1, true)));
+        bind(IdeAction.RIGHT, () -> eachCaret(() -> moveHorizontal(1, false)));
+        bind(IdeAction.RIGHT_SELECTING, () -> eachCaret(() -> moveHorizontal(1, true)));
+        bind(IdeAction.WORD_LEFT, () -> eachCaret(() -> moveWord(-1, false)));
+        bind(IdeAction.WORD_LEFT_SELECTING, () -> eachCaret(() -> moveWord(-1, true)));
+        bind(IdeAction.WORD_RIGHT, () -> eachCaret(() -> moveWord(1, false)));
+        bind(IdeAction.WORD_RIGHT_SELECTING, () -> eachCaret(() -> moveWord(1, true)));
+        bind(IdeAction.UP, () -> eachCaret(() -> moveVertical(-1, false)));
+        bind(IdeAction.UP_SELECTING, () -> eachCaret(() -> moveVertical(-1, true)));
+        bind(IdeAction.DOWN, () -> eachCaret(() -> moveVertical(1, false)));
+        bind(IdeAction.DOWN_SELECTING, () -> eachCaret(() -> moveVertical(1, true)));
         bind(IdeAction.PAGE_UP, () -> movePage(-1, false));
         bind(IdeAction.PAGE_UP_SELECTING, () -> movePage(-1, true));
         bind(IdeAction.PAGE_DOWN, () -> movePage(1, false));
         bind(IdeAction.PAGE_DOWN_SELECTING, () -> movePage(1, true));
-        bind(IdeAction.LINE_START, () -> moveHome(false));
-        bind(IdeAction.LINE_START_SELECTING, () -> moveHome(true));
-        bind(IdeAction.LINE_END, () -> moveEnd(false));
-        bind(IdeAction.LINE_END_SELECTING, () -> moveEnd(true));
+        bind(IdeAction.LINE_START, () -> eachCaret(() -> moveHome(false)));
+        bind(IdeAction.LINE_START_SELECTING, () -> eachCaret(() -> moveHome(true)));
+        bind(IdeAction.LINE_END, () -> eachCaret(() -> moveEnd(false)));
+        bind(IdeAction.LINE_END_SELECTING, () -> eachCaret(() -> moveEnd(true)));
         bind(IdeAction.DOCUMENT_START, () -> moveCaret(new Pos(0, 0), false));
         bind(IdeAction.DOCUMENT_START_SELECTING, () -> moveCaret(new Pos(0, 0), true));
         bind(IdeAction.DOCUMENT_END, () -> moveCaret(document.end(), false));
@@ -2207,6 +2605,25 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
         bind(IdeAction.NEW_LINE, this::newline);
         bind(IdeAction.INDENT, this::tab);
         bind(IdeAction.UNINDENT, () -> indentLines(-1));
+        bind(IdeAction.START_NEW_LINE, this::startNewLine);
+        bind(IdeAction.START_NEW_LINE_BEFORE, this::startNewLineBefore);
+        bind(IdeAction.DUPLICATE, commands::duplicate);
+        bind(IdeAction.DELETE_LINE, commands::deleteLines);
+        bind(IdeAction.JOIN_LINES, commands::joinLines);
+        bind(IdeAction.MOVE_LINE_UP, () -> commands.moveLines(false));
+        bind(IdeAction.MOVE_LINE_DOWN, () -> commands.moveLines(true));
+        bind(IdeAction.MOVE_STATEMENT_UP, () -> commands.moveStatement(false));
+        bind(IdeAction.MOVE_STATEMENT_DOWN, () -> commands.moveStatement(true));
+        bind(IdeAction.EXTEND_SELECTION, commands::extendSelection);
+        bind(IdeAction.SHRINK_SELECTION, commands::shrinkSelection);
+        bind(IdeAction.SELECT_NEXT_OCCURRENCE, commands::selectNextOccurrence);
+        bind(IdeAction.UNSELECT_OCCURRENCE, commands::unselectOccurrence);
+        bind(IdeAction.SELECT_ALL_OCCURRENCES, commands::selectAllOccurrences);
+        bind(IdeAction.CARET_PER_LINE, commands::caretPerLine);
+        bind(IdeAction.CLONE_CARET_ABOVE, () -> cloneCaret(-1));
+        bind(IdeAction.CLONE_CARET_BELOW, () -> cloneCaret(1));
+        bind(IdeAction.INSERT_LIVE_TEMPLATE, commands::chooseTemplate);
+        bind(IdeAction.SURROUND_WITH, commands::surround);
         bind(IdeAction.SELECT_ALL, this::selectAll);
         bind(IdeAction.COPY, () -> copy(false));
         bind(IdeAction.CUT, () -> copy(true));
@@ -2263,12 +2680,12 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
                 if ((c == KeyEvent.CHAR_UNDEFINED) || (c < ' ') || (c == 0x7F) || command) {
                     return;
                 }
-                if ((c == ')') && stepsOverParenthesis()) {
+                if ((c == ')') && extras.isEmpty() && stepsOverParenthesis()) {
                     completedParenthesis = null;
                     moveCaret(new Pos(caret.line(), caret.column() + 1), false);
                     return;
                 }
-                replaceSelection(String.valueOf(c));
+                type(String.valueOf(c));
                 if ((c == '.') && editable) {
                     host.complete(CodeEditor.this, false);
                 }
@@ -2279,12 +2696,17 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
 
             @Override
             public void keyPressed(KeyEvent event) {
-                if (completionKey(event) || documentationKey(event)) {
+                if (completionKey(event) || documentationKey(event) || templateKey(event)) {
                     event.consume();
                     return;
                 }
                 if ((event.getKeyCode() == KeyEvent.VK_ESCAPE) && showsParameters()) {
                     hideParameters();
+                    event.consume();
+                    return;
+                }
+                if ((event.getKeyCode() == KeyEvent.VK_ESCAPE) && (event.getModifiersEx() == 0) && !extras.isEmpty()) {
+                    setSelections(List.of(selection()));
                     event.consume();
                     return;
                 }
@@ -2309,7 +2731,17 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
                     contextMenu(event.getPoint());
                     return;
                 }
+                addingCaret = false;
+                columnFrom = isColumnGesture(event) ? event.getPoint() : null;
+                if (columnFrom != null) {
+                    moveCaret(posAt(columnFrom), false);
+                    return;
+                }
                 if (!SwingUtilities.isLeftMouseButton(event)) {
+                    return;
+                }
+                if (isCaretGesture(event)) {
+                    addOrRemoveCaret(posAt(event.getPoint()));
                     return;
                 }
                 var bulbAt = bulbBounds();
@@ -2352,7 +2784,13 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
 
             @Override
             public void mouseDragged(MouseEvent event) {
-                if (SwingUtilities.isLeftMouseButton(event)) {
+                if (columnFrom != null) {
+                    selectColumns(columnFrom, event.getPoint());
+                } else if (addingCaret) {
+                    var dragged = new ArrayList<>(selections());
+                    dragged.set(0, new Selection(anchor, posAt(event.getPoint())));
+                    setSelections(dragged);
+                } else if (SwingUtilities.isLeftMouseButton(event)) {
                     moveCaret(posAt(event.getPoint()), true);
                 }
             }
@@ -2413,6 +2851,34 @@ public final class CodeEditor extends JComponent implements Scrollable, Document
         var point = pointAt(caret);
         point.translate(0, lineHeight / 2);
         host.showContextMenu(this, point);
+    }
+
+    /**
+     * Alt+Shift+click, which adds a caret, or takes away the one there.
+     */
+    private static boolean isCaretGesture(MouseEvent event) {
+        return event.isAltDown() && event.isShiftDown() && !event.isControlDown() && !event.isMetaDown();
+    }
+
+    /**
+     * A drag with Ctrl, Alt and Shift, or with Alt, Shift and the middle button, which selects columns.
+     */
+    private static boolean isColumnGesture(MouseEvent event) {
+        if (!event.isAltDown() || !event.isShiftDown()) {
+            return false;
+        }
+        return SwingUtilities.isMiddleMouseButton(event) || (event.isControlDown() && SwingUtilities.isLeftMouseButton(event));
+    }
+
+    private void addOrRemoveCaret(Pos pos) {
+        var carets = new ArrayList<>(selections());
+        if ((carets.size() > 1) && carets.removeIf(each -> each.caret().equals(pos))) {
+            setSelections(carets);
+            return;
+        }
+        carets.addFirst(Selection.at(pos));
+        setSelections(carets);
+        addingCaret = true;
     }
 
     private static boolean isNavigationGesture(MouseEvent event) {

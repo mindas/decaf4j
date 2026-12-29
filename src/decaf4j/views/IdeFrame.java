@@ -76,6 +76,7 @@ import java.awt.Color;
 import java.awt.Component;
 import java.awt.Cursor;
 import java.awt.Dimension;
+import java.awt.EventQueue;
 import java.awt.FlowLayout;
 import java.awt.GraphicsConfiguration;
 import java.awt.KeyboardFocusManager;
@@ -85,6 +86,7 @@ import java.awt.Window;
 import java.awt.event.ActionEvent;
 import java.awt.event.HierarchyEvent;
 import java.awt.event.HierarchyListener;
+import java.awt.event.KeyEvent;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.awt.event.WindowAdapter;
@@ -3409,7 +3411,8 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         var tab = activeTab();
         if (tab != null) {
             var caret = tab.editor().caret();
-            parts.add("Ln %d, Col %d".formatted(caret.line() + 1, caret.column() + 1));
+            var carets = tab.editor().selections().size();
+            parts.add((carets > 1) ? carets + " carets" : "Ln %d, Col %d".formatted(caret.line() + 1, caret.column() + 1));
             var analysis = tab.lastAnalysis();
             if (analysis != null) {
                 parts.add(problems(analysis.errorCount(), analysis.warningCount()));
@@ -3640,6 +3643,27 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         edit.addSeparator();
         edit.add(item(IdeAction.TOGGLE_LINE_COMMENT, () -> withTab(tab -> tab.editor().toggleLineComment())));
         edit.add(item(IdeAction.COMPLETE, () -> withTab(tab -> complete(tab.editor(), true))));
+        edit.addSeparator();
+        var lines = new JMenu("Lines");
+        lines.add(editorItem(IdeAction.DUPLICATE, editor -> editor.commands().duplicate()));
+        lines.add(editorItem(IdeAction.DELETE_LINE, editor -> editor.commands().deleteLines()));
+        lines.add(editorItem(IdeAction.JOIN_LINES, editor -> editor.commands().joinLines()));
+        lines.add(editorItem(IdeAction.MOVE_LINE_UP, editor -> editor.commands().moveLines(false)));
+        lines.add(editorItem(IdeAction.MOVE_LINE_DOWN, editor -> editor.commands().moveLines(true)));
+        lines.add(editorItem(IdeAction.MOVE_STATEMENT_UP, editor -> editor.commands().moveStatement(false)));
+        lines.add(editorItem(IdeAction.MOVE_STATEMENT_DOWN, editor -> editor.commands().moveStatement(true)));
+        edit.add(lines);
+        var carets = new JMenu("Selection and Carets");
+        carets.add(editorItem(IdeAction.EXTEND_SELECTION, editor -> editor.commands().extendSelection()));
+        carets.add(editorItem(IdeAction.SHRINK_SELECTION, editor -> editor.commands().shrinkSelection()));
+        carets.addSeparator();
+        carets.add(editorItem(IdeAction.SELECT_NEXT_OCCURRENCE, editor -> editor.commands().selectNextOccurrence()));
+        carets.add(editorItem(IdeAction.UNSELECT_OCCURRENCE, editor -> editor.commands().unselectOccurrence()));
+        carets.add(editorItem(IdeAction.SELECT_ALL_OCCURRENCES, editor -> editor.commands().selectAllOccurrences()));
+        carets.add(editorItem(IdeAction.CARET_PER_LINE, editor -> editor.commands().caretPerLine()));
+        carets.add(editorItem(IdeAction.CLONE_CARET_ABOVE, editor -> editor.cloneCaret(-1)));
+        carets.add(editorItem(IdeAction.CLONE_CARET_BELOW, editor -> editor.cloneCaret(1)));
+        edit.add(carets);
         var folding = new JMenu("Folding");
         folding.add(item(IdeAction.FOLD, () -> withTab(tab -> tab.editor().foldAtCaret())));
         folding.add(item(IdeAction.UNFOLD, () -> withTab(tab -> tab.editor().unfoldAtCaret())));
@@ -3668,6 +3692,8 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         code.add(item(IdeAction.GENERATE, generateActions::choose));
         code.add(item(IdeAction.OVERRIDE_METHODS, () -> generateActions.generate(Generate.Kind.OVERRIDE)));
         code.add(item(IdeAction.IMPLEMENT_METHODS, () -> generateActions.generate(Generate.Kind.IMPLEMENT)));
+        code.add(editorItem(IdeAction.SURROUND_WITH, editor -> editor.commands().surround()));
+        code.add(editorItem(IdeAction.INSERT_LIVE_TEMPLATE, editor -> editor.commands().chooseTemplate()));
         code.addSeparator();
         code.add(item(IdeAction.REFORMAT_CODE, () -> withTab(this::reformatCode)));
         code.add(item(IdeAction.OPTIMIZE_IMPORTS, () -> withTab(this::optimizeImports)));
@@ -6126,6 +6152,20 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         item.setIcon(Icons.forAction(action));
         actionItems.put(action, item);
         return item;
+    }
+
+    /**
+     * A menu item for one of the editor's own commands. Its key, pressed while something else has the keyboard, does
+     * nothing: it would change the file unseen.
+     */
+    private JMenuItem editorItem(IdeAction action, Consumer<CodeEditor> run) {
+        return item(action, () -> withTab(tab -> {
+            var pressed = (EventQueue.getCurrentEvent() instanceof KeyEvent event) &&
+                Keymap.current().keys(action).contains(KeyStroke.getKeyStrokeForEvent(event));
+            if (!pressed || tab.editor().isFocusOwner()) {
+                run.accept(tab.editor());
+            }
+        }));
     }
 
     /**
