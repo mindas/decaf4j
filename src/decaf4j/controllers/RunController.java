@@ -11,11 +11,13 @@ import decaf4j.debug.Breakpoints;
 import decaf4j.debug.DebugSession;
 import decaf4j.debug.Frame;
 import decaf4j.debug.Pause;
+import decaf4j.debug.Reload;
 import decaf4j.debug.SourceLine;
 import decaf4j.debug.Variable;
 import decaf4j.models.ProjectSettings;
 import decaf4j.models.Work;
 import decaf4j.process.CpuUse;
+import decaf4j.process.Processes;
 import decaf4j.process.RunningProcess;
 import decaf4j.run.JavaFiles;
 import decaf4j.run.Launch;
@@ -30,8 +32,10 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -138,6 +142,14 @@ public final class RunController {
         private DebugSession session;
         private Path scratch;
         private boolean stopped;
+
+        /**
+         * What its classes were compiled with and run on, for {@link RunController#reload}: when they were last compiled,
+         * the classpath, and the JDK; null while that is not known.
+         */
+        private volatile long compiledAt = System.currentTimeMillis();
+        private volatile List<Path> classpath;
+        private final AtomicBoolean reloading = new AtomicBoolean();
         private volatile boolean running = true;
         private volatile Integer exitCode;
         private volatile Pause pause;
@@ -244,6 +256,13 @@ public final class RunController {
 
     private static final int FLUSHED_AT_ONCE = 2000;
 
+    private static final Duration COMPILE_TIMEOUT = Duration.ofMinutes(5);
+
+    /**
+     * How many of the classes reloaded are named.
+     */
+    private static final int NAMED_AT_MOST = 5;
+
     private final View view;
     private final Map<String, String> environment;
     private final AtomicInteger runIds = new AtomicInteger();
@@ -261,6 +280,7 @@ public final class RunController {
     private volatile ProjectSettings settings = ProjectSettings.DEFAULT;
     private volatile List<Path> projectLibraries = List.of();
     private volatile Supplier<List<Path>> sourceRoots = List::of;
+    private volatile Supplier<List<Path>> libraryClasspath = List::of;
     private Path root;
 
     public RunController(View view) {
@@ -314,6 +334,14 @@ public final class RunController {
      */
     public void useSourceRoots(Supplier<List<Path>> roots) {
         sourceRoots = roots;
+    }
+
+    /**
+     * Where to ask for the project's libraries, which classes reloaded into a JVM decaf4j did not start may use. It is asked
+     * on a thread of its own.
+     */
+    public void useClasspath(Supplier<List<Path>> classpath) {
+        libraryClasspath = classpath;
     }
 
     public RunConfigurations configurations() {
@@ -657,6 +685,122 @@ public final class RunController {
     }
 
     /**
+     * Compiles the project's files changed since a debugged program was compiled, and puts their code in place of that of
+     * the classes it has loaded, without a restart. The JVM takes changes inside methods only; when it refuses, the program
+     * is left as it was, and the console and the window say why. Does nothing while a reload is going on.
+     */
+    public void reload(Run run) {
+        var session = run.session();
+        var folder = root;
+        if ((session == null) || !run.reloading.compareAndSet(false, true)) {
+            return;
+        }
+        Thread.ofVirtual().name("reload-" + run.id()).start(() -> {
+            try (var _ = activities.start("Reloading changed classes")) {
+                var said = reload(run, session, folder);
+                emit(run, said + "\n", Output.SYSTEM);
+                SwingUtilities.invokeLater(() -> view.showMessage(said));
+            } catch (IOException | RuntimeException e) {
+                emit(run, "Cannot reload: " + describe(e) + "\n", Output.ERROR);
+                SwingUtilities.invokeLater(() -> view.showMessage("Cannot reload the changed classes: " + describe(e)));
+            } finally {
+                run.reloading.set(false);
+            }
+        });
+    }
+
+    private String reload(Run run, DebugSession session, Path folder) throws IOException {
+        var began = System.currentTimeMillis();
+        var roots = new ArrayList<Path>(sourceRoots.get());
+        var configuration = run.configuration();
+        if (!configuration.file().isEmpty()) {
+            var file = JavaFiles.resolve(folder, configuration.file());
+            var root = Files.isRegularFile(file) ? JavaFiles.sourceRoot(file) : null;
+            if ((root != null) && !roots.contains(root)) {
+                roots.add(root);
+            }
+        }
+        var changed = JavaFiles.changedSince(roots, run.compiledAt);
+        if (changed.isEmpty()) {
+            return "Nothing to reload: no Java file changed since the program was compiled";
+        }
+        var release = 0;
+        for (var file : changed) {
+            var packageName = JavaFiles.packageName(file);
+            var name = MoreFiles.getNameWithoutExtension(file);
+            var loaded = session.releaseOf(packageName.isEmpty() ? name : packageName + "." + name);
+            release = (loaded == 0) ? release : loaded;
+        }
+        var known = run.classpath;
+        var classes = Files.createTempDirectory("decaf4j-reload");
+        try {
+            var classpath = (known == null) ? libraryClasspath.get() : known;
+            var compile = Launch.recompile(folder, jdk(configuration), release, changed, roots, classpath, classes);
+            var names = changed.stream().map(file -> JavaFiles.relative(folder, file)).limit(NAMED_AT_MOST).toList();
+            var more = (changed.size() > names.size()) ? " and " + (changed.size() - names.size()) + " more" : "";
+            emit(run, "Compiling " + String.join(", ", names) + more + "\n", Output.SYSTEM);
+            var compiled = Processes.run("javac", compile.command(), compile.directory(), "", COMPILE_TIMEOUT, environment, null);
+            if (!compiled.ok()) {
+                emit(run, compiled.errors() + compiled.out(), Output.ERROR);
+                return "Nothing was reloaded: the changed files do not compile";
+            }
+            var made = new LinkedHashMap<String, byte[]>();
+            try (var files = Files.walk(classes)) {
+                for (var file : files.filter(each -> each.toString().endsWith(".class")).sorted().toList()) {
+                    var name = classes.relativize(file).toString().replace(File.separatorChar, '.');
+                    made.put(name.substring(0, name.length() - ".class".length()), Files.readAllBytes(file));
+                }
+            }
+            var result = session.reload(made);
+            if (result.refused() != null) {
+                return "Nothing was reloaded: a running JVM takes changes inside methods only, and " + result.refused() +
+                    ". Run the program again to have them";
+            }
+            keep(run, made);
+            run.compiledAt = began;
+            return reloaded(result);
+        } finally {
+            deleteTree(classes);
+        }
+    }
+
+    /**
+     * Puts new classes where a program compiled by decaf4j loads its classes from, so that those it has not loaded yet are
+     * new too. A build's output is left to the build, which may do more to classes than compile them.
+     */
+    private static void keep(Run run, Map<String, byte[]> classes) throws IOException {
+        Path own;
+        synchronized (run.lock) {
+            own = run.scratch;
+        }
+        if ((own == null) || (run.classpath == null)) {
+            return;
+        }
+        var folder = run.classpath.stream()
+            .filter(entry -> entry.startsWith(own))
+            .findFirst()
+            .orElse(null);
+        if (folder == null) {
+            return;
+        }
+        for (var entry : classes.entrySet()) {
+            var file = folder.resolve(entry.getKey().replace('.', '/') + ".class");
+            Files.createDirectories(file.getParent());
+            Files.write(file, entry.getValue());
+        }
+    }
+
+    private static String reloaded(Reload result) {
+        var classes = result.reloaded();
+        if (classes.isEmpty()) {
+            return "Nothing to reload: the program has not loaded the changed classes yet";
+        }
+        var count = (classes.size() == 1) ? "1 class: " : classes.size() + " classes: ";
+        var names = classes.stream().limit(NAMED_AT_MOST).toList();
+        return "Reloaded " + count + String.join(", ", names) + ((classes.size() > names.size()) ? "…" : "");
+    }
+
+    /**
      * A thread's stack, for when the user picks another thread.
      */
     public void frames(Run run, long threadId, Consumer<List<Frame>> answer) {
@@ -832,6 +976,7 @@ public final class RunController {
                 listening = DebugSession.listen();
                 launch = launch.withDebugger(listening.address());
             }
+            run.classpath = launch.classpath();
             emit(run, launch.commandLine() + "\n", Output.SYSTEM);
             var listener = new RunningProcess.Listener() {
                 @Override

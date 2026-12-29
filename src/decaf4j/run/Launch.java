@@ -7,8 +7,10 @@ import java.io.IOException;
 import java.net.URISyntaxException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * The command that runs a configuration's program, the folder it runs in, and the environment variables it adds.
@@ -164,6 +166,56 @@ public value record Launch(List<String> command, Path directory, Map<String, Str
         command.addAll(List.of("--source-path", joined(sourcePath)));
         files.forEach(file -> command.add(file.toString()));
         return new Launch(command, directory, Map.of());
+    }
+
+    /**
+     * Compiles changed files for a program that runs, into {@code classes}, as the classes it has loaded were:
+     * {@code release} is theirs, 0 when not known and negative with preview features. Only the files' own classes are
+     * written; what else they use comes from the classpath, or from {@code sourcePath} where that is newer.
+     */
+    public static Launch recompile(Path directory,
+                                   Jdk jdk,
+                                   int release,
+                                   List<Path> files,
+                                   List<Path> sourcePath,
+                                   List<Path> classpath,
+                                   Path classes) {
+        var command = new ArrayList<String>();
+        command.add(tool(jdk, "javac"));
+        command.addAll(List.of("-g", "-parameters", "-implicit:none", "-Xprefer:newer", "-nowarn", "-d", classes.toString()));
+        if (jdk.feature() >= 21) {
+            // Annotation processors on the classpath run, as they did in the build.
+            command.add("-proc:full");
+        }
+        if ((release != 0) && ((release < 0) || (release != jdk.feature()))) {
+            command.addAll(List.of("--release", Integer.toString(Math.abs(release))));
+            if (release < 0) {
+                command.add("--enable-preview");
+            }
+        }
+        if (!classpath.isEmpty()) {
+            command.addAll(List.of("-cp", joined(classpath)));
+        }
+        if (!sourcePath.isEmpty()) {
+            command.addAll(List.of("--source-path", joined(sourcePath)));
+        }
+        files.forEach(file -> command.add(file.toString()));
+        return new Launch(command, directory, Map.of());
+    }
+
+    /**
+     * The classpath the command runs its program on, empty when it names none.
+     */
+    public List<Path> classpath() {
+        for (var i = 0; i + 1 < command.size(); i++) {
+            if (CLASSPATH_OPTIONS.contains(command.get(i))) {
+                return Arrays.stream(command.get(i + 1).split(Pattern.quote(File.pathSeparator)))
+                    .filter(entry -> !entry.isEmpty())
+                    .map(Path::of)
+                    .toList();
+            }
+        }
+        return List.of();
     }
 
     /**

@@ -75,6 +75,11 @@ final class DebugView extends JPanel {
          * Shows the source line of a frame, or says it has none; null clears the line shown.
          */
         void showFrame(RunController.Run run, Frame frame);
+
+        /**
+         * Puts the code of the classes changed since the program was compiled into it.
+         */
+        void reload(RunController.Run run);
     }
 
     private static final String DEBUGGER_TAB = "Debugger";
@@ -166,6 +171,10 @@ final class DebugView extends JPanel {
         for (var each : List.of(stepOver, stepInto, stepOut)) {
             tools.add(each);
         }
+        tools.addSeparator();
+        var reload = button(Icons.REFRESH, null, () -> debugger.reload(run));
+        Keymap.tooltip(reload, IdeAction.RELOAD_CLASSES, "Reload Changed Classes", ": new code in the running program");
+        tools.add(reload);
         tools.addSeparator();
         status.setBorder(BorderFactory.createEmptyBorder(0, 8, 0, 8));
         Theme.follow(status, () -> status.setForeground(statusIsProblem ? Theme.problem() : Theme.hint()));

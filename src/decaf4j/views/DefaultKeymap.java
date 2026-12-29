@@ -53,6 +53,7 @@ enum DefaultKeymap {
         change(IdeAction.FIND_USAGES, "alt shift 7"),
         change(IdeAction.REFORMAT_CODE, "alt shift L"),
         change(IdeAction.STOP, "ctrl 2"),
+        change(IdeAction.RELOAD_CLASSES, "ctrl 9"),
         change(IdeAction.TOGGLE_BREAKPOINT, "ctrl 8"),
         change(IdeAction.VIEW_BREAKPOINTS, "ctrl shift 8")
     )),

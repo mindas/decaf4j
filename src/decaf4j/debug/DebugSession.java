@@ -37,6 +37,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -165,6 +166,13 @@ public final class DebugSession {
      */
     private static final String EXCEPTION_NAME = "exception";
     private static final int MAX_FRAMES = 1000;
+
+    /**
+     * The class file version of Java 1, from which each release counts up, and the minor version of classes that use preview
+     * features.
+     */
+    private static final int JAVA_1_VERSION = 45;
+    private static final int PREVIEW_MINOR_VERSION = 65535;
     private static final int MAX_MESSAGE = 200;
 
     /**
@@ -320,6 +328,84 @@ public final class DebugSession {
                 // The program is gone: nothing to set.
             }
         }
+    }
+
+    /**
+     * The class file version of a class the program has loaded, by its binary name, as the feature release that made it;
+     * negative when it uses that release's preview features, and 0 when it is not loaded or that is not told.
+     */
+    public int releaseOf(String className) {
+        for (var type : vm.classesByName(className)) {
+            if (vm.canGetClassFileVersion()) {
+                var release = type.majorVersion() - JAVA_1_VERSION + 1;
+                return (type.minorVersion() == PREVIEW_MINOR_VERSION) ? -release : release;
+            }
+        }
+        return 0;
+    }
+
+    /**
+     * Puts new code in place of that of the classes given, by binary name, those the program has loaded: all of them or,
+     * when the JVM refuses one, none. Methods being run go on with their old code until they are called again. The
+     * breakpoints in the classes, which the JVM forgets, are set anew, and a program that is stopped is reported again.
+     */
+    public Reload reload(Map<String, byte[]> classes) {
+        if (!vm.canRedefineClasses()) {
+            return new Reload(List.of(), List.of(), "this JVM cannot replace classes");
+        }
+        var types = new LinkedHashMap<ReferenceType, byte[]>();
+        var notLoaded = new ArrayList<String>();
+        for (var entry : classes.entrySet()) {
+            var loaded = vm.classesByName(entry.getKey());
+            loaded.forEach(type -> types.put(type, entry.getValue()));
+            if (loaded.isEmpty()) {
+                notLoaded.add(entry.getKey());
+            }
+        }
+        if (types.isEmpty()) {
+            return new Reload(List.of(), notLoaded, null);
+        }
+        try {
+            vm.redefineClasses(types);
+        } catch (UnsupportedOperationException | LinkageError e) {
+            return new Reload(List.of(), notLoaded, whyRefused(types, e));
+        }
+        synchronized (lock) {
+            for (var line : List.copyOf(installed.keySet())) {
+                var gone = installed.get(line).stream()
+                    .filter(request -> types.containsKey(request.location().declaringType()))
+                    .toList();
+                vm.eventRequestManager().deleteEventRequests(gone);
+                gone.forEach(request -> installed.remove(line, request));
+            }
+            for (var line : wanted) {
+                types.keySet().stream().filter(type -> isOf(type, line)).forEach(type -> addRequests(type, line));
+            }
+        }
+        var thread = stopped;
+        if (thread != null) {
+            listener.paused(new Pause(thread.uniqueID(), "Reloaded", frames(thread.uniqueID()), threads()));
+        }
+        return new Reload(types.keySet().stream().map(ReferenceType::name).distinct().toList(), notLoaded, null);
+    }
+
+    /**
+     * Why the JVM refused the classes, in the words of a Java programmer rather than JDI's.
+     */
+    private static String whyRefused(Map<ReferenceType, byte[]> types, Throwable refusal) {
+        var names = types.keySet().stream().map(ReferenceType::name).distinct().toList();
+        var where = " (in " + ((names.size() == 1) ? "" : "one of ") + String.join(", ", names) + ")";
+        var message = (refusal.getMessage() == null) ? "" : refusal.getMessage();
+        var why = switch (message) {
+            case "add method not implemented" -> "a method, constructor or lambda was added, or its parameters or type changed";
+            case "delete method not implemented" -> "a method, constructor or lambda was taken away";
+            case "schema change not implemented" -> "a field was added, taken away or changed";
+            case "hierarchy change not implemented" -> "what it extends or implements changed";
+            case "changes to class modifiers not implemented", "changes to method modifiers not implemented" -> "modifiers changed";
+            case "class attribute change not implemented" -> "its nested classes, record components or permitted subclasses changed";
+            default -> refusal.getClass().getSimpleName() + (message.isEmpty() ? "" : ": " + message);
+        };
+        return why + where;
     }
 
     /**
@@ -918,7 +1004,9 @@ public final class DebugSession {
         } catch (AbsentInformationException _) {
             sourcePath = null;
         }
-        return new Frame(index, location.declaringType().name(), location.method().name(), sourcePath, location.lineNumber());
+        // A method that runs its old code after its class was reloaded has no name of its own left.
+        var name = location.method().isObsolete() ? "(old code)" : location.method().name();
+        return new Frame(index, location.declaringType().name(), name, sourcePath, location.lineNumber());
     }
 
     private static String state(ThreadReference thread) {

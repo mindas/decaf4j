@@ -233,7 +233,7 @@ final class Icons {
             case SHOW_PULL_REQUESTS, CREATE_PULL_REQUEST -> PULL_REQUEST;
             case FILE_HISTORY, SHOW_LOG, DB_HISTORY, LOCAL_HISTORY, RECENT_CHANGES -> HISTORY;
             case IMPORT_BUILD -> FILE_BUILD;
-            case RELOAD_BUILD -> REFRESH;
+            case RELOAD_BUILD, RELOAD_CLASSES -> REFRESH;
             case RUN, RUN_CURRENT_FILE, DB_EXECUTE -> RUN;
             case DEBUG, DEBUG_CURRENT_FILE, ATTACH_DEBUGGER -> DEBUG;
             case RERUN_TESTS -> RERUN;

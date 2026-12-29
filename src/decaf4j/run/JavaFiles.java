@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -167,6 +168,26 @@ public final class JavaFiles {
         });
         found.sort(null);
         return found;
+    }
+
+    /**
+     * The Java files in some folders and below them that changed since a time, in milliseconds since 1970.
+     */
+    public static List<Path> changedSince(List<Path> folders, long time) throws IOException {
+        var found = new LinkedHashSet<Path>();
+        for (var folder : folders) {
+            if (!Files.isDirectory(folder)) {
+                continue;
+            }
+            for (var file : below(folder)) {
+                var name = file.getFileName().toString();
+                var isClass = !name.equals("package-info.java") && !name.equals("module-info.java");
+                if (isClass && (Files.getLastModifiedTime(file).toMillis() >= time)) {
+                    found.add(file.toAbsolutePath().normalize());
+                }
+            }
+        }
+        return List.copyOf(found);
     }
 
     /**

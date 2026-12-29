@@ -106,6 +106,7 @@ enum IdeAction {
     ATTACH_DEBUGGER(Scope.MAIN, "run.attachDebugger", "Run", "Attach Debugger to JVM…", "ctrl alt F5"),
     RERUN_TESTS(Scope.MAIN, "run.rerunTests", "Run", "Rerun Tests", "alt shift R"),
     RERUN_FAILED_TESTS(Scope.MAIN, "run.rerunFailedTests", "Run", "Rerun Failed Tests"),
+    RELOAD_CLASSES(Scope.MAIN, "run.reloadClasses", "Run", "Reload Changed Classes", "ctrl F9"),
     STOP(Scope.MAIN, "run.stop", "Run", "Stop", "ctrl F2"),
     RUN_PANEL(Scope.MAIN, "run.panel", "Run", "Run Panel", "alt 4"),
     TOGGLE_BREAKPOINT(Scope.MAIN, "run.toggleBreakpoint", "Run", "Toggle Breakpoint", "ctrl F8"),

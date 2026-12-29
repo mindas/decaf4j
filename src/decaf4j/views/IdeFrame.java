@@ -533,6 +533,7 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         followActivities();
         tree.onMenu(this::treeMenu);
         runs.useSourceRoots(() -> java.setup().sourceRoots());
+        runs.useClasspath(() -> java.setup().classpath());
         setJMenuBar(menuBar());
         Keymap.follow(getRootPane(), this::applyKeymap);
         setSize(1400, 900);
@@ -3963,6 +3964,8 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
         for (var each : stepping.subList(1, stepping.size())) {
             menu.add(each);
         }
+        var reload = item(IdeAction.RELOAD_CLASSES, () -> withDebugRun(this::reloadClasses));
+        menu.add(reload);
         menu.addMenuListener(new MenuListener() {
             @Override
             public void menuSelected(MenuEvent event) {
@@ -3982,12 +3985,15 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
                 }
                 // Evaluate shows the debugger even while the program runs, to set up watches.
                 stepping.getLast().setEnabled(debugRun != null);
+                reload.setEnabled(debugRun != null);
                 pause.setEnabled((debugRun != null) && !stopped && debugRun.isDebuggerConnected());
             }
 
             @Override
             public void menuDeselected(MenuEvent event) {
-                // Nothing to do.
+                // An item left disabled would leave its key dead until the menu is opened again.
+                stepping.forEach(each -> each.setEnabled(true));
+                List.of(pause, reload, stop).forEach(each -> each.setEnabled(true));
             }
 
             @Override
@@ -4341,6 +4347,14 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
             return;
         }
         withDebugRun(run -> runs.runToLine(run, tab.path(), tab.editor().caret().line() + 1));
+    }
+
+    /**
+     * Saves what is edited, and puts the code of the classes changed since into a debugged program.
+     */
+    void reloadClasses(RunController.Run run) {
+        saveModifiedTabs();
+        runs.reload(run);
     }
 
     /**
@@ -5930,6 +5944,11 @@ public final class IdeFrame extends JFrame implements CodeEditor.Host, Navigatio
     }
 
     private final class Debugging implements DebugView.Debugger {
+
+        @Override
+        public void reload(RunController.Run run) {
+            reloadClasses(run);
+        }
 
         @Override
         public RunController controller() {

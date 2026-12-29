@@ -83,6 +83,13 @@ the JDK has its `src.zip`.
 
 These keys are IntelliJ IDEA's Windows and Linux ones; Settings › Keymap shows yours.
 
+### Changing a program while debugging it
+
+**Run › Reload Changed Classes** (Ctrl+F9) saves and compiles the files changed since the program started, and puts their
+code into it without a restart. A method that is running goes on with its old code until it is called again.
+
+A JVM takes changes inside methods only. When you add or remove a method, a field or a lambda, nothing is reloaded and the
+console says why. This can also happen to classes that the project's build changes after compiling them, as Ebean does.
 
 ### Local history
 
